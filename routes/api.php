@@ -35,6 +35,7 @@ use App\Http\Controllers\Api\Admin\VisitorController;
 use App\Http\Controllers\Api\Admin\WebhookController;
 use App\Http\Controllers\Api\AuthTokenController;
 use App\Http\Controllers\Api\EnterpriseApiController;
+use App\Http\Controllers\Api\JwmDeviceEventController;
 use App\Http\Controllers\Api\MobileAppController;
 use App\Http\Controllers\PushSubscriptionController;
 use App\Http\Middleware\RestrictJwmBridgeToken;
@@ -44,6 +45,10 @@ use Illuminate\Support\Facades\Route;
 
 Route::post('/v1/auth/token', [AuthTokenController::class, 'store'])
     ->middleware('throttle:60,1');
+
+Route::post('/v1/jwm/devices/{device}/events', JwmDeviceEventController::class)
+    ->whereNumber('device')
+    ->middleware(['auth:sanctum', 'tenant', 'throttle:60,1']);
 
 Route::middleware(['auth:sanctum', 'tenant', RestrictJwmBridgeToken::class, 'throttle:60,1'])->prefix('v1')->group(function () {
     Route::delete('/auth/token', [AuthTokenController::class, 'destroy']);
