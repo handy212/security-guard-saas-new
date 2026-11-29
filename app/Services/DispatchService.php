@@ -473,22 +473,29 @@ class DispatchService
     {
         $guard = $user->guardProfile;
         abort_unless($user->tenant_id && $guard?->tenant_id === $user->tenant_id, 403);
-        abort_if(isset($data['site_id']) && ! Site::forTenant($user->tenant_id)->whereKey($data['site_id'])->exists(), 422, 'The SOS site must belong to your company.');
 
-        $alert = DB::transaction(function () use ($user, $data, $guard): SosAlert {
+        return $this->raiseGuardSos($guard, $data);
+    }
+
+    public function raiseGuardSos(Guard $guard, array $data): SosAlert
+    {
+        $tenantId = $guard->tenant_id;
+        abort_if(isset($data['site_id']) && ! Site::forTenant($tenantId)->whereKey($data['site_id'])->exists(), 422, 'The SOS site must belong to your company.');
+
+        $alert = DB::transaction(function () use ($tenantId, $data, $guard): SosAlert {
             $alert = SosAlert::create([
-                'tenant_id' => $user->tenant_id,
+                'tenant_id' => $tenantId,
                 'guard_id' => $guard->id,
                 'site_id' => $data['site_id'] ?? null,
                 'latitude' => $data['latitude'],
                 'longitude' => $data['longitude'],
                 'message' => $data['message'] ?? 'SOS alert raised',
                 'status' => 'open',
-                'raised_at' => now(),
+                'raised_at' => $data['occurred_at'] ?? now(),
             ]);
 
             if (NotificationDispatcher::alarmsEnabled()) {
-                $this->notifications->publishAlarm($user->tenant_id, 'sos.raised', (string) $alert->id, 'Guard SOS',
+                $this->notifications->publishAlarm($tenantId, 'sos.raised', (string) $alert->id, 'Guard SOS',
                     'Review the guard location and coordinate a response.', route('dispatch.control-room', absolute: false).'#dispatch-sos', context: array_filter([
                         'Site' => $alert->site?->name,
                         'Customer' => $alert->site?->clientAccount?->name,
@@ -500,18 +507,20 @@ class DispatchService
             return $alert;
         }, attempts: 3);
 
-        SosAlertRaised::dispatch($alert);
+        DB::afterCommit(function () use ($alert, $tenantId): void {
+            SosAlertRaised::dispatch($alert);
 
-        $this->notifications->sendToTenantAdmins(
-            $user->tenant_id,
-            'sos.raised',
-            ['message' => $alert->message ?? 'SOS alert'],
-            new SosAlertNotification($alert),
-            '/dispatch',
-        );
+            $this->notifications->sendToTenantAdmins(
+                $tenantId,
+                'sos.raised',
+                ['message' => $alert->message ?? 'SOS alert'],
+                new SosAlertNotification($alert),
+                '/dispatch',
+            );
 
-        $this->audit->record('sos.raised', $alert);
-        $this->webhooks->dispatch($user->tenant_id, 'sos.raised', $alert->toArray());
+            $this->audit->record('sos.raised', $alert);
+            $this->webhooks->dispatch($tenantId, 'sos.raised', $alert->toArray());
+        });
 
         return $alert;
     }

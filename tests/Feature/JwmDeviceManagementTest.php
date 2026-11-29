@@ -27,7 +27,7 @@ class JwmDeviceManagementTest extends TestCase
         $admin = User::where('email', 'admin@demo.test')->firstOrFail();
         setPermissionsTeamId($admin->tenant_id);
 
-        $this->actingAs($admin)->get('/patrols')->assertOk()->assertDontSee('Patrol readers');
+        $this->actingAs($admin)->get('/settings/patrol-readers')->assertOk()->assertSee('Registered readers');
         $this->get('/patrols/devices')->assertNotFound();
         $this->getJson('/api/v1/admin/jwm-devices')->assertNotFound();
         $this->postJson('/api/v1/jwm/devices/1/events', [])->assertForbidden();
@@ -77,7 +77,8 @@ class JwmDeviceManagementTest extends TestCase
         $time = now()->utc()->startOfSecond();
         $event = [
             'event_id' => str_repeat('a', 64), 'reader_number' => '25020567', 'guard_external_id' => '0000000001',
-            'checkpoint_external_id' => '81008481FB', 'occurred_at' => $time->format('Y-m-d\TH:i:s\Z'),
+            'checkpoint_external_id' => '81008481FB', 'latitude' => 5.575558, 'longitude' => -0.235003,
+            'occurred_at' => $time->format('Y-m-d\TH:i:s\Z'),
         ];
 
         $this->withToken($unbound->plainTextToken)->postJson($url, $event)->assertForbidden();
@@ -88,10 +89,33 @@ class JwmDeviceManagementTest extends TestCase
         $this->postJson($url, $event)->assertOk();
         $this->postJson($url, array_replace($event, ['checkpoint_external_id' => 'DIFFERENT']))->assertConflict();
 
+        $position = [
+            'event_id' => str_repeat('b', 64), 'reader_number' => '25020567',
+            'guard_external_id' => '0000000001', 'type' => 'position',
+            'occurred_at' => $event['occurred_at'], 'latitude' => 5.575561, 'longitude' => -0.234986,
+        ];
+        $this->postJson($url, $position)->assertCreated();
+        $this->postJson($url, $position)->assertOk();
+
+        $sos = array_replace($position, [
+            'event_id' => str_repeat('c', 64), 'type' => 'sos', 'guard_external_id' => '0000000000',
+        ]);
+        $this->postJson($url, $sos)->assertCreated();
+        $this->postJson($url, $sos)->assertOk();
+
+        $noFix = array_diff_key(array_replace($sos, ['event_id' => str_repeat('d', 64)]), array_flip(['latitude', 'longitude']));
+        $this->postJson($url, $noFix)->assertCreated();
+
+        $this->assertDatabaseCount('guard_locations', 3);
+        $this->assertDatabaseCount('sos_alerts', 2);
+        $this->assertDatabaseHas('sos_alerts', ['guard_id' => $guard->id, 'latitude' => null, 'longitude' => null]);
+        $this->assertDatabaseHas('sos_alerts', ['guard_id' => $guard->id, 'latitude' => 5.575561, 'longitude' => -0.234986]);
+
         $this->assertDatabaseCount('checkpoint_scans', 1);
-        $this->assertDatabaseCount('jwm_device_events', 1);
+        $this->assertDatabaseCount('jwm_device_events', 4);
         $this->assertDatabaseHas('checkpoint_scans', [
             'patrol_session_id' => $session->id, 'scanned_at' => $time->toDateTimeString(),
+            'latitude' => 5.575558, 'longitude' => -0.235003,
         ]);
     }
 

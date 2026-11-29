@@ -13,6 +13,7 @@ use App\Models\OperationalAlert;
 use App\Models\Shift;
 use App\Models\ShiftAssignment;
 use App\Models\Site;
+use App\Models\SosAlert;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Services\NotificationDispatcher;
@@ -45,6 +46,26 @@ class LiveTrackerTest extends TestCase
             ->assertSee('Open dispatch')
             ->assertSee('"standbyPointId":'.$point->id, false)
             ->assertSee('North Road, Accra');
+    }
+
+    public function test_open_sos_marks_the_named_guard_even_when_guard_markers_are_hidden(): void
+    {
+        $this->seed();
+        $admin = User::where('email', 'admin@demo.test')->firstOrFail();
+        app()->instance('currentTenant', $admin->tenant);
+        setPermissionsTeamId($admin->tenant_id);
+        $guard = Guard::forTenant($admin->tenant_id)->firstOrFail();
+        $alert = SosAlert::create([
+            'tenant_id' => $admin->tenant_id, 'guard_id' => $guard->id,
+            'latitude' => 5.6, 'longitude' => 0, 'status' => 'open', 'raised_at' => now(),
+        ]);
+
+        Livewire::actingAs($admin)->test(LiveTracker::class)
+            ->set('showGuardMarkers', false)
+            ->assertSee($guard->full_name)
+            ->assertSee('"sosId":'.$alert->id, false)
+            ->assertSee('View on map')
+            ->assertSee('Enable / test alarm sound');
     }
 
     public function test_active_patriot_alarms_appear_even_when_site_filters_exclude_them(): void

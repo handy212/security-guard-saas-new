@@ -288,6 +288,36 @@ class LiveTracker extends Component
         })->filter()->values();
         $markers = array_merge($alarmMarkers->all(), $markers);
 
+        $sosAlerts = SosAlert::with(['assignedGuard', 'site'])
+            ->where('tenant_id', $tenantId)
+            ->whereIn('status', ['open', 'acknowledged'])
+            ->latest()
+            ->limit(10)
+            ->get();
+
+        $sosFallbacks = $locations->positionsForGuards($tenantId, $sosAlerts
+            ->filter(fn (SosAlert $alert) => $alert->latitude === null || $alert->longitude === null)
+            ->pluck('guard_id')->unique()->values()->all());
+        $sosMarkers = $sosAlerts->mapWithKeys(function (SosAlert $alert) use ($sosFallbacks): array {
+            $hasFix = $alert->latitude !== null && $alert->longitude !== null;
+            $fallback = $sosFallbacks->get($alert->guard_id);
+            if (! $hasFix && ! $fallback) {
+                return [];
+            }
+
+            return [$alert->id => [
+                'lat' => (float) ($hasFix ? $alert->latitude : $fallback->latitude),
+                'lng' => (float) ($hasFix ? $alert->longitude : $fallback->longitude),
+                'sosId' => $alert->id,
+                'critical' => $alert->status === 'open',
+                'label' => 'SOS · '.($alert->assignedGuard?->full_name ?? 'Guard #'.$alert->guard_id),
+                'meta' => ($alert->status === 'open' ? 'Response needed' : 'Acknowledged')
+                    .' · '.($hasFix ? 'Alarm location' : 'Last known position '.$fallback->recorded_at->diffForHumans()),
+                'url' => route('dispatch.control-room').'#dispatch-sos',
+            ]];
+        });
+        $markers = array_merge($sosMarkers->values()->all(), $markers);
+
         $history = collect();
         if ($this->guardFilter && $this->historyDate) {
             $history = $locations->historyForGuard($this->guardFilter, $this->historyDate, $tenantId);
@@ -350,13 +380,6 @@ class LiveTracker extends Component
             ->whereIn('id', fn ($query) => $query->fromSub($latestIdleAlerts, 'idle_alerts')->select('id')->where('alert_rank', 1))
             ->latest('alerted_at')->latest('id')->limit(10)->get();
 
-        $sosAlerts = SosAlert::with(['assignedGuard', 'site'])
-            ->where('tenant_id', $tenantId)
-            ->whereIn('status', ['open', 'acknowledged'])
-            ->latest()
-            ->limit(10)
-            ->get();
-
         $showGuards = in_array($this->panelFilter, ['all', 'on_duty', 'positions'], true);
         $showAlerts = in_array($this->panelFilter, ['all', 'violations', 'idle'], true);
 
@@ -390,6 +413,7 @@ class LiveTracker extends Component
             'violations' => $this->panelFilter === 'idle' ? collect() : $violations,
             'idleAlerts' => $this->panelFilter === 'violations' ? collect() : $idleAlerts,
             'sosAlerts' => $sosAlerts,
+            'sosMarkers' => $sosMarkers,
             'mapCenter' => $mapCenter,
             'showGuards' => $showGuards,
             'showAlerts' => $showAlerts,

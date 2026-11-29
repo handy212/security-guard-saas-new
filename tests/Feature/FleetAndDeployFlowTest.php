@@ -4,10 +4,13 @@ namespace Tests\Feature;
 
 use App\Enums\VehicleStatus;
 use App\Enums\VehicleType;
+use App\Livewire\Guards\GuardProfile;
 use App\Livewire\Patrols\FleetIndex;
 use App\Livewire\Patrols\PatrolBoard;
+use App\Livewire\Reports\PatrolReports;
 use App\Livewire\Schedules\DeploymentSheet;
 use App\Livewire\Schedules\DeployWizard;
+use App\Livewire\Sites\SiteProfile;
 use App\Models\EquipmentAsset;
 use App\Models\EquipmentAssignment;
 use App\Models\FleetVehicle;
@@ -20,8 +23,10 @@ use App\Models\User;
 use App\Models\VehiclePatrol;
 use App\Services\AssetManagementService;
 use App\Services\FleetService;
+use App\Services\JwmReaderSetup;
 use App\Services\ScheduleService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -62,6 +67,109 @@ class FleetAndDeployFlowTest extends TestCase
 
         $this->assertDatabaseHas('patrol_sessions', ['id' => $session->id]);
         $this->assertSame('inactive', $route->fresh()->status);
+    }
+
+    public function test_patrol_scan_count_opens_the_reading_history(): void
+    {
+        $session = PatrolSession::whereHas('scans')->firstOrFail();
+        $scan = $session->scans()->firstOrFail();
+        $scan->update(['scanned_at' => '2026-11-28 22:44:24']);
+
+        Livewire::actingAs($this->admin)->test(PatrolBoard::class)
+            ->assertDontSee('Checkpoint readings')
+            ->call('openScanHistory', $session->id)
+            ->assertSee('Checkpoint readings')
+            ->assertSee('22:44:24')
+            ->call('closeDrawer')
+            ->assertDontSee('Checkpoint readings');
+    }
+
+    public function test_site_and_guard_profiles_map_ids_for_a_tenant_reader(): void
+    {
+        $session = PatrolSession::whereHas('scans')->firstOrFail();
+        $site = $session->route->site;
+        $guard = $session->assignedGuard;
+        $checkpoint = $session->route->checkpoints()->firstOrFail();
+        $readerId = DB::table('jwm_devices')->insertGetId([
+            'tenant_id' => $site->tenant_id, 'name' => 'Pilot reader', 'reader_number' => '25020567',
+        ]);
+
+        $siteProfile = Livewire::actingAs($this->admin)->test(SiteProfile::class, ['site' => $site])
+            ->call('setTab', 'tours')
+            ->set('readerForm.checkpoint_id', $checkpoint->id)
+            ->set('readerForm.reader_id', $readerId)
+            ->set('readerForm.tag', '43002635E8')
+            ->call('saveReaderMapping')
+            ->assertHasNoErrors()
+            ->assertSee('43002635E8');
+
+        Livewire::actingAs($this->admin)->test(GuardProfile::class, ['guard' => $guard])
+            ->call('setTab', 'profile')
+            ->set('readerForm.reader_id', $readerId)
+            ->set('readerForm.tag', '0000000001')
+            ->call('saveReaderMapping')
+            ->assertHasNoErrors()
+            ->assertSee('0000000001');
+
+        $this->assertDatabaseHas('jwm_guard_mappings', [
+            'guard_id' => $guard->id, 'jwm_device_id' => $readerId, 'external_id' => '0000000001',
+        ]);
+
+        $mapping = DB::table('jwm_checkpoint_mappings')->where('jwm_device_id', $readerId)->first();
+        $siteProfile->call('removeReaderMapping', $mapping->id)->assertDontSee('43002635E8');
+        $this->assertDatabaseMissing('jwm_checkpoint_mappings', ['id' => $mapping->id]);
+    }
+
+    public function test_reader_guard_id_cannot_be_shared_by_two_guards_in_a_company(): void
+    {
+        $guard = Guard::firstOrFail();
+        $other = Guard::create([
+            'tenant_id' => $guard->tenant_id, 'employee_number' => 'JWM-OTHER',
+            'first_name' => 'Other', 'last_name' => 'Guard', 'status' => 'active',
+        ]);
+        $firstReader = DB::table('jwm_devices')->insertGetId([
+            'tenant_id' => $guard->tenant_id, 'name' => 'Reader one', 'reader_number' => '25020567',
+        ]);
+        $secondReader = DB::table('jwm_devices')->insertGetId([
+            'tenant_id' => $guard->tenant_id, 'name' => 'Reader two', 'reader_number' => '25020568',
+        ]);
+        $setup = app(JwmReaderSetup::class);
+        $setup->mapGuard($guard, $firstReader, '0000000001');
+
+        Livewire::actingAs($this->admin)->test(GuardProfile::class, ['guard' => $other])
+            ->set('readerForm.reader_id', $secondReader)
+            ->set('readerForm.tag', '0000000001')
+            ->call('saveReaderMapping')
+            ->assertHasErrors('readerForm.tag');
+
+        $setup->mapGuard($guard, $secondReader, '0000000001');
+        $this->assertDatabaseCount('jwm_guard_mappings', 2);
+        $this->assertDatabaseMissing('jwm_guard_mappings', ['guard_id' => $other->id]);
+    }
+
+    public function test_patrol_reports_show_history_and_session_detail(): void
+    {
+        $session = PatrolSession::whereHas('scans')->firstOrFail();
+        $scan = $session->scans()->firstOrFail();
+        $scan->update(['scanned_at' => today()->setTime(10, 12, 23)]);
+        $session->update(['started_at' => today(), 'status' => 'completed']);
+        $session->route->checkpoints()->create([
+            'tenant_id' => $session->tenant_id, 'name' => 'Unvisited checkpoint', 'code' => 'UNVISITED',
+            'sequence' => 99, 'status' => 'active',
+        ]);
+
+        Livewire::actingAs($this->admin)->test(PatrolReports::class)
+            ->call('showReport', 'history')
+            ->assertSee('10:12:23')
+            ->call('openSession', $session->id)
+            ->assertSee('Visited')
+            ->assertSee('Unvisited checkpoint')
+            ->assertSee('10:12:23')
+            ->call('showReport', 'charts')
+            ->assertSee('Readings by day')
+            ->call('showReport', 'omissions')
+            ->assertSee('Missed checkpoints')
+            ->assertSee($session->route->name);
     }
 
     public function test_fleet_vehicle_can_be_created_and_assigned_to_patrol(): void
@@ -116,14 +224,27 @@ class FleetAndDeployFlowTest extends TestCase
         ]);
         app(ScheduleService::class)->assignGuard($shift, $guard);
 
+        $readerId = DB::table('jwm_devices')->insertGetId([
+            'tenant_id' => $tenantId, 'name' => 'Test reader', 'reader_number' => '25020567',
+        ]);
+
         $component = Livewire::actingAs($this->admin)
             ->test(PatrolBoard::class)
             ->set('assignForm.patrol_route_id', (string) $route->id)
             ->set('assignForm.guard_id', (string) $guard->id)
             ->set('assignForm.vehicle_id', (string) $vehicle->id)
-            ->call('assignPatrol');
+            ->set('assignForm.reader_id', (string) $readerId)
+            ->call('assignPatrol')
+            ->assertHasErrors('assignForm.reader_id');
 
-        $component->assertHasNoErrors();
+        $this->assertDatabaseMissing('patrol_sessions', ['guard_id' => $guard->id]);
+
+        app(JwmReaderSetup::class)->mapGuard($guard, $readerId, '0000000001');
+        $component->call('assignPatrol')->assertHasNoErrors();
+
+        $this->assertDatabaseHas('jwm_device_assignments', [
+            'tenant_id' => $tenantId, 'jwm_device_id' => $readerId, 'guard_id' => $guard->id,
+        ]);
 
         $this->assertSame(VehicleStatus::IN_USE, $vehicle->fresh()->status);
         $this->assertDatabaseHas('vehicle_patrols', [

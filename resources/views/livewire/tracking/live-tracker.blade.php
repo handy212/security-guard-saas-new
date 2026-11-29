@@ -33,6 +33,8 @@
     x-on:keydown.escape.window="if (expanded) toggleFullscreen()">
     <x-page-shell title="Live Tracker" compact>
         <x-slot:actions>
+            <x-button size="sm" variant="secondary" x-data
+                x-on:click="$dispatch('guardcore-test-alarm-audio')">Enable / test alarm sound</x-button>
             <x-button size="sm" variant="secondary" :href="route('dispatch.control-room')">Open dispatch</x-button>
         </x-slot:actions>
 
@@ -68,13 +70,15 @@
                     @foreach ($sosAlerts as $alert)
                         <div class="flex flex-wrap items-center justify-between gap-3 bg-red-50/40 px-4 py-3 dark:bg-red-950/20" wire:key="track-sos-{{ $alert->id }}">
                             <div class="min-w-0 text-sm">
-                                <span class="font-semibold text-red-900 dark:text-red-100">{{ $alert->assignedGuard?->full_name ?? 'Guard' }}</span>
+                                <span class="font-semibold text-red-900 dark:text-red-100">{{ $alert->assignedGuard?->full_name ?? 'Guard #'.$alert->guard_id }}</span>
                                 <span class="text-red-700 dark:text-red-300"> · {{ $alert->site?->name ?? 'Unknown site' }}</span>
                                 <span class="text-xs text-red-600 dark:text-red-400"> · {{ $alert->raised_at?->diffForHumans() }}</span>
                             </div>
                             <div class="flex shrink-0 gap-2">
-                                @if ($alert->latitude && $alert->longitude)
-                                    <x-button size="sm" variant="secondary" wire:click="focusCoords({{ $alert->latitude }}, {{ $alert->longitude }}, {{ $alert->guard_id ?? 'null' }})">View on map</x-button>
+                                @if ($marker = $sosMarkers->get($alert->id))
+                                    <x-button size="sm" variant="secondary" wire:click="focusCoords({{ $marker['lat'] }}, {{ $marker['lng'] }})">View on map</x-button>
+                                @else
+                                    <span class="self-center text-xs text-red-700 dark:text-red-300">Location unavailable</span>
                                 @endif
                                 <x-button size="sm" variant="danger" :href="route('dispatch.control-room')">Respond</x-button>
                             </div>
@@ -141,6 +145,9 @@
                     :viewport-key="$viewportKey" height="clamp(320px, 60dvh, 960px)" data-map-fit-control />
 
                 <div class="flex flex-wrap gap-x-4 gap-y-2 py-1 text-xs" aria-label="Map marker legend">
+                    @if ($sosMarkers->isNotEmpty())
+                        <span class="inline-flex items-center gap-1.5 font-semibold text-red-700 dark:text-red-300">SOS · Guard needs assistance</span>
+                    @endif
                     @if ($standbyMarkerCount)
                         <span class="inline-flex items-center gap-1.5"><span class="tracking-standby size-5" aria-hidden="true">S</span>Standby point</span>
                     @endif

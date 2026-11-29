@@ -665,12 +665,13 @@
                 </div>
 
                 <div class="page-split site-records-layout">
-                    <x-section-card title="Tour tags (QR / NFC)" description="Checkpoints scanned during patrols">
+                    <x-section-card title="Checkpoints" compact>
                         <x-data-table>
                             <x-table.head>
                                 <tr>
                                     <x-table.th>Tag</x-table.th>
-                                    <x-table.th responsive="md">Code</x-table.th>
+                                    <x-table.th responsive="md">QR / NFC code</x-table.th>
+                                    <x-table.th>Reader tags</x-table.th>
                                     <x-table.th responsive="lg">Tour</x-table.th>
                                     <x-table.th>Seq</x-table.th>
                                     <x-table.th responsive="lg">GPS</x-table.th>
@@ -682,6 +683,19 @@
                                     <tr class="table-row-hover" wire:key="tag-{{ $checkpoint->id }}">
                                         <x-table.td class="font-medium text-zinc-900 dark:text-zinc-100">{{ $checkpoint->name }}</x-table.td>
                                         <x-table.td responsive="md" muted>{{ $checkpoint->code }}</x-table.td>
+                                        <x-table.td muted>
+                                            @forelse ($readerMappings->get($checkpoint->id, collect()) as $mapping)
+                                                <div class="flex flex-wrap items-center gap-x-2">
+                                                    <span><span class="font-mono">{{ $mapping->external_id }}</span> · {{ $mapping->name }}</span>
+                                                    @can('update', $site)
+                                                        <button type="button" class="table-action-danger" wire:click="removeReaderMapping({{ $mapping->id }})"
+                                                            wire:confirm="Remove this reader tag mapping?" aria-label="Remove tag {{ $mapping->external_id }}">Remove</button>
+                                                    @endcan
+                                                </div>
+                                            @empty
+                                                —
+                                            @endforelse
+                                        </x-table.td>
                                         <x-table.td responsive="lg" muted>{{ $checkpoint->route?->name }}</x-table.td>
                                         <x-table.td muted class="tabular-nums">{{ $checkpoint->sequence }}</x-table.td>
                                         <x-table.td responsive="lg" muted class="tabular-nums">
@@ -699,7 +713,7 @@
                                         </x-table.td>
                                     </tr>
                                 @empty
-                                    <x-table.empty colspan="6">
+                                    <x-table.empty colspan="7">
                                         <p class="text-sm text-zinc-500 dark:text-zinc-400"><span class="font-medium">No tour tags.</span> Add QR/NFC checkpoint tags to patrol routes.</p>
                                     </x-table.empty>
                                 @endforelse
@@ -730,6 +744,29 @@
                         </form>
                     </x-form-card>
                 </div>
+
+                @can('update', $site)
+                    @if ($patrolReaders->isNotEmpty() && $checkpoints->isNotEmpty())
+                        <x-section-card title="Map an RFID tag" compact>
+                            <form wire:submit="saveReaderMapping" class="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                                <x-select wire:model="readerForm.checkpoint_id" label="Checkpoint">
+                                    <option value="">Select checkpoint</option>
+                                    @foreach ($checkpoints as $checkpoint)
+                                        <option value="{{ $checkpoint->id }}">{{ $checkpoint->route?->name }} · {{ $checkpoint->name }}</option>
+                                    @endforeach
+                                </x-select>
+                                <x-select wire:model="readerForm.reader_id" label="Patrol reader">
+                                    <option value="">Select reader</option>
+                                    @foreach ($patrolReaders as $reader)
+                                        <option value="{{ $reader->id }}">{{ $reader->name }} · {{ $reader->reader_number }}</option>
+                                    @endforeach
+                                </x-select>
+                                <x-input wire:model="readerForm.tag" label="RFID tag ID" maxlength="100" />
+                                <div><x-button size="sm" type="submit">Save mapping</x-button></div>
+                            </form>
+                        </x-section-card>
+                    @endif
+                @endcan
 
                 <div class="page-grid-2">
                     <x-form-card title="Geo-fence settings" description="Site center and clock-in radius">

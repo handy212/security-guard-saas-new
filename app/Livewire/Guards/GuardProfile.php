@@ -22,9 +22,11 @@ use App\Services\FileUploadService;
 use App\Services\GuardIdCardPresenter;
 use App\Services\GuardOverviewService;
 use App\Services\GuardVerificationService;
+use App\Services\JwmReaderSetup;
 use App\Services\QrCodeService;
 use App\Services\TenantFileStorageService;
 use App\Support\TenantContext;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
@@ -59,6 +61,8 @@ class GuardProfile extends Component
     public string $idCardPreviewSide = 'front';
 
     public array $profileForm = [];
+
+    public array $readerForm = ['reader_id' => '', 'tag' => ''];
 
     public array $licenseForm = [];
 
@@ -124,6 +128,29 @@ class GuardProfile extends Component
     public function setIdCardPreviewSide(string $side): void
     {
         $this->idCardPreviewSide = in_array($side, ['front', 'back'], true) ? $side : 'front';
+    }
+
+    public function saveReaderMapping(JwmReaderSetup $setup): void
+    {
+        $this->authorize('update', $this->guard);
+        $data = $this->validate([
+            'readerForm.reader_id' => ['required', 'integer'],
+            'readerForm.tag' => ['required', 'string', 'regex:/\A[A-Za-z0-9_-]{1,100}\z/'],
+        ])['readerForm'];
+
+        $setup->mapGuard($this->guard, (int) $data['reader_id'], $data['tag']);
+        $this->readerForm['tag'] = '';
+        session()->flash('status', 'Patrol reader ID mapped.');
+    }
+
+    public function removeReaderMapping(int $mappingId): void
+    {
+        $this->authorize('update', $this->guard);
+        $removed = DB::table('jwm_guard_mappings')->where('tenant_id', TenantContext::id())
+            ->where('guard_id', $this->guard->id)->where('id', $mappingId)->delete();
+        abort_unless($removed, 404);
+
+        session()->flash('status', 'Patrol reader ID mapping removed.');
     }
 
     public function saveProfile(): void
@@ -699,6 +726,14 @@ class GuardProfile extends Component
             'directSiteAssignments' => $this->guard->siteAssignments->keyBy('site_id'),
             'checklist' => $checklist,
             'profileTabs' => $profileTabs,
+            'patrolReaders' => $this->activeTab === 'profile' ? app(JwmReaderSetup::class)->readers(TenantContext::id()) : collect(),
+            'readerMappings' => $this->activeTab === 'profile'
+                ? DB::table('jwm_guard_mappings as mapping')
+                    ->join('jwm_devices as device', 'device.id', '=', 'mapping.jwm_device_id')
+                    ->where('mapping.tenant_id', TenantContext::id())->where('device.tenant_id', TenantContext::id())
+                    ->where('mapping.guard_id', $this->guard->id)
+                    ->get(['mapping.id', 'mapping.external_id', 'device.name'])
+                : collect(),
             'stats' => $stats,
             'statusMetrics' => $statusMetrics,
             'recentActivity' => $recentActivity,

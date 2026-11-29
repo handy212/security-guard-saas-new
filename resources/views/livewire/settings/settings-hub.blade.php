@@ -44,6 +44,7 @@
                     '/settings/audit-log' => 'Review sensitive actions across your tenant.',
                     '/settings/team' => 'Reset passwords for team members.',
                     '/settings/two-factor' => 'Protect your account with authenticator apps.',
+                    '/settings/patrol-readers' => 'Manage devices, gateway tokens, and reader activity.',
                     '/settings/webhooks' => 'Push events to external systems.',
                     '/settings/notifications' => 'Email and SMS template defaults.',
                     '/mobile/offline-sync' => 'Field device sync status and queues.',

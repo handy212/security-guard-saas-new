@@ -72,7 +72,7 @@ class Gateway:
                     acknowledgement = await asyncio.to_thread(self.persist, header + tail)
                     writer.write(acknowledgement)
                     await writer.drain()
-        except (asyncio.IncompleteReadError, TimeoutError, ConnectionError):
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError):
             pass
         except (ValueError, subprocess.SubprocessError, sqlite3.Error) as error:
             logging.warning("Reader frame rejected before acknowledgement (%s)", type(error).__name__)
@@ -81,11 +81,16 @@ class Gateway:
             await writer.wait_closed()
 
     def persist(self, frame):
-        decoded = subprocess.run(
-            ["mono", self.decoder], input=frame, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, timeout=5, check=True,
-        ).stdout.decode("ascii").splitlines()
-        if len(decoded) < 2 or decoded[0] != self.reader:
+        result = subprocess.run(
+            ["mono", self.decoder], input=frame, capture_output=True, timeout=5,
+        )
+        if result.returncode == 2:
+            diagnostic = result.stderr.decode("ascii", errors="replace").strip()
+            if re.fullmatch(r"(?:Unsupported JWM frame type|Missing reply for JWM frame type): [A-Za-z0-9_]+", diagnostic):
+                logging.warning("%s", diagnostic)
+        result.check_returncode()
+        decoded = result.stdout.decode("ascii").splitlines()
+        if len(decoded) < 2 or decoded[0] not in ("", self.reader) or (not decoded[0] and len(decoded) > 2):
             raise ValueError("Unexpected reader")
         acknowledgement = bytes.fromhex(decoded[1])
         if not acknowledgement:
@@ -93,8 +98,8 @@ class Gateway:
 
         with closing(sqlite3.connect(self.database)) as db, db:
             for record in decoded[2:]:
-                guard, checkpoint, device_time = record.split("\t")
-                if not all(re.fullmatch(r"[A-Za-z0-9_-]{1,100}", tag) for tag in (guard, checkpoint)):
+                kind, guard, checkpoint, device_time, latitude, longitude = record.split("\t")
+                if not all(re.fullmatch(r"[A-Za-z0-9_-]{1,100}", tag) for tag in ((guard, checkpoint) if kind == "checkpoint" else (guard,))):
                     raise ValueError("Invalid tag identity")
                 local_time = datetime.fromisoformat(device_time).replace(tzinfo=self.timezone)
                 if local_time.utcoffset() != local_time.replace(fold=1).utcoffset():
@@ -102,10 +107,20 @@ class Gateway:
                 event = {
                     "reader_number": self.reader,
                     "guard_external_id": guard,
-                    "checkpoint_external_id": checkpoint,
                     "occurred_at": local_time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 }
-                event_id = hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()
+                if kind == "checkpoint":
+                    event["checkpoint_external_id"] = checkpoint
+                else:
+                    event["type"] = kind
+                if latitude and longitude:
+                    event["latitude"] = float(latitude)
+                    event["longitude"] = float(longitude)
+                identity = event
+                if kind == "checkpoint":
+                    identity = {key: value for key, value in event.items()
+                                if key not in ("latitude", "longitude")}
+                event_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
                 event["event_id"] = event_id
                 db.execute("INSERT OR IGNORE INTO events (id, body) VALUES (?, ?)",
                            (event_id, json.dumps(event)))

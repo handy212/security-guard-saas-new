@@ -13,22 +13,31 @@ use App\Models\PatrolSession;
 use App\Models\Site;
 use App\Models\TaskSubmission;
 use App\Services\FleetService;
+use App\Services\JwmReaderSetup;
 use App\Services\PatrolService;
 use App\Support\TenantContext;
 use App\Support\TenantValidation;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
+use Livewire\WithoutUrlPagination;
+use Livewire\WithPagination;
 use RuntimeException;
 
 class PatrolBoard extends Component
 {
     use AuthorizesModuleAccess;
+    use WithoutUrlPagination;
+    use WithPagination;
 
     public string $search = '';
 
     public ?string $activeDrawer = null;
+
+    #[Locked]
+    public ?int $scanHistorySessionId = null;
 
     public function mount(): void
     {
@@ -49,7 +58,7 @@ class PatrolBoard extends Component
     public array $assignForm = [
         'patrol_route_id' => '',
         'guard_id' => '',
-        'vehicle_id' => '',
+        'vehicle_id' => '', 'reader_id' => '',
     ];
 
     public function openRouteForm(): void
@@ -93,14 +102,27 @@ class PatrolBoard extends Component
 
     public function openAssignForm(): void
     {
-        $this->assignForm = ['patrol_route_id' => '', 'guard_id' => '', 'vehicle_id' => ''];
+        $this->assignForm = ['patrol_route_id' => '', 'guard_id' => '', 'vehicle_id' => '', 'reader_id' => ''];
         $this->resetErrorBag();
         $this->activeDrawer = 'assign';
+    }
+
+    public function openScanHistory(int $sessionId): void
+    {
+        $this->authorizePermission('patrols.manage');
+        $session = PatrolSession::forTenant(TenantContext::id())
+            ->whereHas('route', fn (Builder $query) => $query->where('status', '!=', 'archived'))
+            ->findOrFail($sessionId);
+
+        $this->resetPage('scanPage');
+        $this->scanHistorySessionId = $session->id;
+        $this->activeDrawer = 'scanHistory';
     }
 
     public function closeDrawer(): void
     {
         $this->activeDrawer = null;
+        $this->scanHistorySessionId = null;
         $this->editingRouteId = null;
         $this->editingCheckpointId = null;
         $this->routeForm = ['site_id' => '', 'name' => '', 'description' => '', 'expected_duration_minutes' => 30, 'status' => 'active'];
@@ -108,7 +130,7 @@ class PatrolBoard extends Component
             'patrol_route_id' => '', 'name' => '', 'code' => '', 'sequence' => 1,
             'latitude' => '', 'longitude' => '', 'instructions' => '',
         ];
-        $this->assignForm = ['patrol_route_id' => '', 'guard_id' => '', 'vehicle_id' => ''];
+        $this->assignForm = ['patrol_route_id' => '', 'guard_id' => '', 'vehicle_id' => '', 'reader_id' => ''];
         $this->resetErrorBag();
     }
 
@@ -235,23 +257,28 @@ class PatrolBoard extends Component
         session()->flash('status', 'Checkpoint deleted.');
     }
 
-    public function assignPatrol(PatrolService $patrols, FleetService $fleet): void
+    public function assignPatrol(PatrolService $patrols, FleetService $fleet, JwmReaderSetup $readers): void
     {
         abort_unless(auth()->user()->can('patrols.manage'), 403);
 
         $data = $this->validate([
             'assignForm.patrol_route_id' => ['required', TenantValidation::exists('patrol_routes')->where('status', 'active')],
             'assignForm.guard_id' => ['required', TenantValidation::exists('guards')->where('status', 'active')->where('verification_status', 'verified')],
+            'assignForm.reader_id' => ['nullable', 'integer'],
             'assignForm.vehicle_id' => ['nullable', TenantValidation::exists('fleet_vehicles')->where('status', VehicleStatus::AVAILABLE->value)],
         ])['assignForm'];
 
         try {
-            DB::transaction(function () use ($patrols, $fleet, $data) {
+            DB::transaction(function () use ($patrols, $fleet, $readers, $data) {
                 $session = $patrols->assignAndStart(
                     TenantContext::id(),
                     (int) $data['patrol_route_id'],
                     (int) $data['guard_id'],
                 );
+
+                if (! empty($data['reader_id'])) {
+                    $readers->assign($session, (int) $data['reader_id']);
+                }
 
                 if (! empty($data['vehicle_id'])) {
                     $fleet->startTrip([
@@ -303,6 +330,10 @@ class PatrolBoard extends Component
             ->limit(20)
             ->get();
 
+        $scanSession = $this->activeDrawer === 'scanHistory' && $this->scanHistorySessionId !== null
+            ? (clone $visibleSessions)->with(['route', 'assignedGuard'])->findOrFail($this->scanHistorySessionId)
+            : null;
+
         $submissions = TaskSubmission::with(['task', 'scan.assignedGuard', 'scan.checkpoint'])
             ->where('tenant_id', $tenantId)
             ->whereHas('scan.session.route', $visibleRoute)
@@ -313,6 +344,13 @@ class PatrolBoard extends Component
         return view('livewire.patrols.patrol-board', [
             'routes' => $routes,
             'sessions' => $sessions,
+            'scanSession' => $scanSession,
+            'scanReadings' => $scanSession?->scans()
+                ->where('tenant_id', $tenantId)
+                ->with('checkpoint')
+                ->latest('scanned_at')
+                ->latest('id')
+                ->simplePaginate(25, pageName: 'scanPage'),
             'assignableRoutes' => $this->activeDrawer === 'assign'
                 ? PatrolRoute::with('site')->where('status', 'active')->has('checkpoints')->orderBy('name')->get()
                 : collect(),
@@ -323,6 +361,7 @@ class PatrolBoard extends Component
                 ->where('verification_status', 'verified')
                 ->orderBy('first_name')
                 ->get(),
+            'patrolReaders' => $this->activeDrawer === 'assign' ? app(JwmReaderSetup::class)->readers($tenantId) : collect(),
             'availableFleet' => FleetVehicle::where('tenant_id', $tenantId)
                 ->where('status', VehicleStatus::AVAILABLE)
                 ->orderBy('plate_number')

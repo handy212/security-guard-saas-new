@@ -23,6 +23,7 @@ use App\Models\TaskSubmission;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Services\FileUploadService;
+use App\Services\JwmReaderSetup;
 use App\Services\PatriotAccountProvisioner;
 use App\Services\SiteOverviewService;
 use App\Services\TenantFileStorageService;
@@ -59,6 +60,8 @@ class SiteProfile extends Component
     public string $activeTab = 'overview';
 
     public array $profileForm = [];
+
+    public array $readerForm = ['checkpoint_id' => '', 'reader_id' => '', 'tag' => ''];
 
     public string $patriotClientRef = '';
 
@@ -497,6 +500,38 @@ class SiteProfile extends Component
         $this->reloadSite();
     }
 
+    public function saveReaderMapping(JwmReaderSetup $setup): void
+    {
+        $this->authorize('update', $this->site);
+        $data = $this->validate([
+            'readerForm.checkpoint_id' => ['required', 'integer'],
+            'readerForm.reader_id' => ['required', 'integer'],
+            'readerForm.tag' => ['required', 'string', 'regex:/\A[A-Za-z0-9_-]{1,100}\z/'],
+        ])['readerForm'];
+        $checkpoint = PatrolCheckpoint::forTenant(TenantContext::id())
+            ->whereHas('route', fn ($query) => $query->where('site_id', $this->site->id))
+            ->findOrFail($data['checkpoint_id']);
+
+        $setup->mapCheckpoint($checkpoint, (int) $data['reader_id'], $data['tag']);
+        $this->readerForm['tag'] = '';
+        session()->flash('status', 'Reader tag mapped.');
+    }
+
+    public function removeReaderMapping(int $mappingId): void
+    {
+        $this->authorize('update', $this->site);
+        $tenantId = TenantContext::id();
+        $checkpoints = PatrolCheckpoint::forTenant($tenantId)
+            ->whereHas('route', fn ($query) => $query->where('site_id', $this->site->id))
+            ->select('id');
+
+        $removed = DB::table('jwm_checkpoint_mappings')->where('tenant_id', $tenantId)
+            ->whereIn('patrol_checkpoint_id', $checkpoints)->where('id', $mappingId)->delete();
+        abort_unless($removed, 404);
+
+        session()->flash('status', 'Reader tag mapping removed.');
+    }
+
     public function editTourTag(int $id): void
     {
         $this->authorize('update', $this->site);
@@ -740,6 +775,14 @@ class SiteProfile extends Component
 
         return view('livewire.sites.site-profile', [
             'profileTabs' => $profileTabs,
+            'patrolReaders' => $this->activeTab === 'tours' ? app(JwmReaderSetup::class)->readers($tenantId) : collect(),
+            'readerMappings' => $this->activeTab === 'tours'
+                ? DB::table('jwm_checkpoint_mappings as mapping')
+                    ->join('jwm_devices as device', 'device.id', '=', 'mapping.jwm_device_id')
+                    ->where('mapping.tenant_id', $tenantId)->where('device.tenant_id', $tenantId)
+                    ->whereIn('mapping.patrol_checkpoint_id', $checkpoints->pluck('id'))
+                    ->get(['mapping.id', 'mapping.patrol_checkpoint_id', 'mapping.external_id', 'device.name'])->groupBy('patrol_checkpoint_id')
+                : collect(),
             'stats' => $stats,
             'mapMarkers' => $markers,
             'mapCenter' => $mapCenter,

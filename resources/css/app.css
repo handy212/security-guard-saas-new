@@ -2508,6 +2508,7 @@ html.sidebar-collapsed .workspace-sidebar > nav > div:first-child { padding-inli
     font-weight: 900;
     box-shadow: 0 0 0 4px #ef444466;
 }
+.leaflet-marker-icon.tracking-sos { font-size: 0.8rem; }
 @media (prefers-reduced-motion: no-preference) {
     .tracking-alarm--critical { animation: tracking-alarm-pulse 1.8s ease-out infinite; }
 }

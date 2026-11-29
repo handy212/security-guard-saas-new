@@ -21,6 +21,7 @@
 
             <x-section-card title="Recent daily reports" flush>
                 <x-slot:actions>
+            <x-button size="sm" variant="secondary" :href="route('reports.patrols')">Patrol reports</x-button>
                     <a href="{{ route('reports.daily') }}" class="page-link" wire:navigate>View all</a>
                 </x-slot:actions>
                 @forelse ($recentDaily as $report)

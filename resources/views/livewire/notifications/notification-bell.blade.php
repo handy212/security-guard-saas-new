@@ -1,4 +1,4 @@
-<div class="relative" data-routine-notice="{{ json_encode($routineNotice) }}" data-critical-count="{{ $criticalCount }}" data-alarm-ids="{{ $alarms->pluck('id')->implode(',') }}" x-data="operationalAlarms(@entangle('open').live, @js($canOperateAlarms ? auth()->user()->tenant_id : null), @js(auth()->id()))" @click.outside="open = false" @keydown.escape="open = false">
+<div class="relative" data-sos-audio-url="{{ asset('audio/sos-alert.wav') }}" data-routine-notice="{{ json_encode($routineNotice) }}" data-critical-count="{{ $criticalCount }}" data-alarm-ids="{{ $alarms->where('event_type', '!=', 'sos.raised')->pluck('id')->concat($openSos->map(fn ($alert) => 'sos-'.$alert->id))->implode(',') }}" data-sos-alarm-ids="{{ $openSos->map(fn ($alert) => 'sos-'.$alert->id)->implode(',') }}" x-on:guardcore-test-alarm-audio.window="testAlarmAudio()" x-data="operationalAlarms(@entangle('open').live, @js(\App\Services\NotificationDispatcher::canAccessDispatchChannel(auth()->user()) ? auth()->user()->tenant_id : null), @js(auth()->id()))" @click.outside="open = false" @keydown.escape="open = false">
     <button
         type="button"
         @click="open = !open"
@@ -117,5 +117,19 @@
                 </div>
             </aside>
         </template>
+    @endif
+    @if (! $canOperateAlarms && $openSos->isNotEmpty())
+        <aside class="fixed inset-x-3 bottom-3 z-[70] rounded-xl border border-red-300 bg-red-800 p-4 text-white shadow-xl sm:left-auto sm:w-96"
+            aria-label="Guard SOS" wire:key="open-guard-sos-panel">
+            <p role="alert" class="font-bold">SOS · Immediate response needed</p>
+            <p class="mt-1 text-sm">{{ $openSos->first()->assignedGuard?->full_name ?? 'Guard #'.$openSos->first()->guard_id }}
+                @if ($openSos->count() > 1) · {{ $openSos->count() }} open alerts @endif
+            </p>
+            <div class="mt-2 flex flex-wrap gap-3 text-sm">
+                <a href="{{ route('dispatch.control-room') }}#dispatch-sos" class="font-semibold underline">Open dispatch</a>
+                <button type="button" class="underline" x-on:click="testAlarmAudio()">Play test tone</button>
+            </div>
+            <p class="mt-2 text-sm" role="status" x-text="sosAudioStatus"></p>
+        </aside>
     @endif
 </div>

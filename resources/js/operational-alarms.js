@@ -3,7 +3,10 @@ export function operationalAlarms(open, tenantId, userId) {
     let subscription;
     let inboxSubscription;
     let observer;
+    let root;
     let audio;
+    let sosAudio;
+    let sosEnabled = false;
     const played = new Set();
     const seenNotices = new Set();
     let pollTimer;
@@ -17,7 +20,7 @@ export function operationalAlarms(open, tenantId, userId) {
         // The browser may restrict local storage.
     }
 
-    async function play(volume = 0.25) {
+    async function play(volume = 0.25, urgent = false) {
         if (!audio || audio.state !== 'running') return false;
 
         const tone = audio.createOscillator();
@@ -32,8 +35,13 @@ export function operationalAlarms(open, tenantId, userId) {
         gain.gain.linearRampToValueAtTime(volume, start + 0.31);
         gain.gain.linearRampToValueAtTime(0, start + 0.55);
         tone.connect(gain).connect(audio.destination);
+        if (urgent) {
+            tone.frequency.setValueAtTime(1040, start + 0.56);
+            gain.gain.linearRampToValueAtTime(volume, start + 0.60);
+            gain.gain.linearRampToValueAtTime(0, start + 0.86);
+        }
         tone.start(start);
-        tone.stop(start + 0.56);
+        tone.stop(start + (urgent ? 0.87 : 0.56));
         await new Promise(resolve => tone.addEventListener('ended', resolve, { once: true }));
         return true;
     }
@@ -42,15 +50,17 @@ export function operationalAlarms(open, tenantId, userId) {
         open,
         minimized: false,
         audioState: 'Audio permission required',
+        sosAudioStatus: '',
         volume: preferences.volume ?? 25,
         routineToasts: preferences.routineToasts ?? true,
         notice: null,
         init() {
+            root = this.$el;
             let refreshedAt = 0;
             const refresh = () => {
                 refreshedAt = Date.now();
-                this.$wire.$refresh();
                 window.dispatchEvent(new CustomEvent('notification-stream-changed'));
+                return this.$wire.$refresh().then(() => this.playPendingAlarms()).catch(() => {});
             };
             const savePreferences = () => {
                 try {
@@ -70,28 +80,32 @@ export function operationalAlarms(open, tenantId, userId) {
                 }
                 if (window.Echo && tenantId && !subscription) {
                     subscription = connection.private('tenant.' + tenantId + '.dispatch')
-                        .listen('.operational-alerts.changed', refresh).subscribed(refresh);
+                        .listen('.operational-alerts.changed', refresh)
+                        .listen('.sos.raised', ({ id }) => {
+                            if (Number.isSafeInteger(id) && id > 0) this.playPendingAlarms('sos-' + id);
+                            refresh();
+                        }).subscribed(refresh);
                 }
             };
             window.addEventListener('guardcore-echo-connected', this.connect);
             window.addEventListener('online', refresh);
             this.removeOnlineListener = () => window.removeEventListener('online', refresh);
             this.connect();
-            let previousAlarmCount = Number(this.$el.dataset.criticalCount);
+            let previousAlarmCount = Number(root.dataset.criticalCount);
             observer = new MutationObserver(() => {
-                const alarmCount = Number(this.$el.dataset.criticalCount);
+                const alarmCount = Number(root.dataset.criticalCount);
                 if (alarmCount > previousAlarmCount) this.minimized = false;
                 previousAlarmCount = alarmCount;
                 this.playPendingAlarms();
                 this.updateNotice();
             });
-            observer.observe(this.$el, { attributes: true, attributeFilter: ['data-alarm-ids', 'data-critical-count', 'data-routine-notice'] });
+            observer.observe(root, { attributes: true, attributeFilter: ['data-alarm-ids', 'data-sos-alarm-ids', 'data-critical-count', 'data-routine-notice'] });
             pollTimer = setInterval(() => {
-                if (document.hidden) return;
+                if (document.hidden && !sosEnabled) return;
                 const connected = connection?.connector.pusher.connection.state === 'connected'
                     && inboxSubscription?.subscription?.subscribed
                     && (!tenantId || subscription?.subscription?.subscribed);
-                if (Date.now() - refreshedAt >= (connected ? 60000 : 15000)) refresh();
+                if (Date.now() - refreshedAt >= (connected && !sosEnabled ? 60000 : 15000)) refresh();
             }, 15000);
         },
         destroy() {
@@ -102,10 +116,12 @@ export function operationalAlarms(open, tenantId, userId) {
             this.removeOnlineListener();
             inboxSubscription?.stopListening('.notification-inbox.changed');
             subscription?.stopListening('.operational-alerts.changed');
+            subscription?.stopListening('.sos.raised');
             audio?.close();
+            sosAudio?.pause();
         },
         updateNotice(show = true) {
-            const notice = JSON.parse(this.$el.dataset.routineNotice || 'null');
+            const notice = JSON.parse(root?.dataset.routineNotice || 'null');
             if (!notice || seenNotices.has(notice.id)) return;
             seenNotices.add(notice.id);
             if (!show || !this.routineToasts) return;
@@ -131,22 +147,38 @@ export function operationalAlarms(open, tenantId, userId) {
                 this.audioState = 'Audio unavailable';
             }
         },
-        async previewAudio() {
+        async testAlarmAudio() {
+            try {
+                sosAudio ??= new Audio(root.dataset.sosAudioUrl);
+                sosAudio.volume = Math.max(0.5, this.volume / 100);
+                sosAudio.currentTime = 0;
+                await sosAudio.play();
+                sosEnabled = true;
+                this.sosAudioStatus = 'Test tone playing · SOS sound enabled';
+            } catch (error) {
+                sosEnabled = false;
+                this.sosAudioStatus = error.name === 'NotAllowedError'
+                    ? 'Firefox blocked sound. Allow audio for this site and retry.'
+                    : 'The test tone could not play.';
+            }
+        },
+        async previewAudio(urgent = false) {
             if (this.previewing) return;
             this.previewing = true;
             try {
-                playback = playback.then(() => play(this.volume / 100));
+                playback = playback.then(() => play(this.volume / 100, urgent)).catch(() => { this.audioState = 'Audio unavailable'; });
                 await playback;
             } finally {
                 this.previewing = false;
             }
         },
-        async playPendingAlarms() {
-            if (this.audioState !== 'Alarm audio ready') return;
+        async playPendingAlarms(newSosId = null) {
+            if (!sosEnabled && this.audioState !== 'Alarm audio ready') return;
 
             const playOnce = async () => {
-                const ids = this.$el.dataset.alarmIds.split(',').filter(Boolean);
-                const fresh = ids.filter(id => {
+                const ids = new Set((root?.dataset.alarmIds ?? '').split(',').filter(Boolean));
+                if (newSosId) ids.add(newSosId);
+                const fresh = [...ids].filter(id => {
                     if (played.has(id)) return false;
                     try {
                         return !localStorage.getItem('guardcore-alarm:' + userId + ':' + id);
@@ -154,8 +186,26 @@ export function operationalAlarms(open, tenantId, userId) {
                         return true;
                     }
                 });
-                if (fresh.length && await play(this.volume / 100)) {
-                    for (const id of fresh) {
+                const sosIds = (root?.dataset.sosAlarmIds ?? '').split(',');
+                const urgent = fresh.filter(id => id === newSosId || sosIds.includes(id));
+                const routine = fresh.filter(id => !urgent.includes(id));
+                const sounded = [];
+                if (urgent.length && sosEnabled) {
+                    try {
+                        sosAudio.currentTime = 0;
+                        await sosAudio.play();
+                        sounded.push(...urgent);
+                    } catch {
+                        sosEnabled = false;
+                        this.sosAudioStatus = 'SOS sound blocked. Play the test tone again.';
+                    }
+                } else if (urgent.length && await play(this.volume / 100, true)) {
+                    sounded.push(...urgent);
+                }
+                if (routine.length && await play(this.volume / 100)) sounded.push(...routine);
+
+                if (sounded.length) {
+                    for (const id of sounded) {
                         played.add(id);
                         try {
                             localStorage.setItem('guardcore-alarm:' + userId + ':' + id, '1');

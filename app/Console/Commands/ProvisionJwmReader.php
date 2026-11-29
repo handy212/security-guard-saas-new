@@ -5,8 +5,10 @@ namespace App\Console\Commands;
 use App\Models\Guard;
 use App\Models\PatrolCheckpoint;
 use App\Models\User;
+use App\Services\JwmReaderSetup;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class ProvisionJwmReader extends Command
 {
@@ -20,7 +22,7 @@ class ProvisionJwmReader extends Command
 
     protected $description = 'Configure a JWM pilot reader and issue a device-bound ingestion token';
 
-    public function handle(): int
+    public function handle(JwmReaderSetup $setup): int
     {
         $user = User::find($this->argument('user'));
         $guard = $user?->tenant_id ? Guard::forTenant($user->tenant_id)->find($this->argument('guard')) : null;
@@ -48,7 +50,8 @@ class ProvisionJwmReader extends Command
             $checkpoints[] = ['tag' => $tag, 'id' => (int) $id];
         }
 
-        [$id, $plainToken] = DB::transaction(function () use ($user, $serial, $guard, $guardTag, $checkpoints, $hours): array {
+        [$id, $plainToken] = DB::transaction(function () use ($user, $serial, $guard, $guardTag, $checkpoints, $hours, $setup): array {
+            DB::table('tenants')->where('id', $user->tenant_id)->lockForUpdate()->first();
             $identity = ['tenant_id' => $user->tenant_id, 'reader_number' => $serial];
             DB::table('jwm_devices')->insertOrIgnore($identity + [
                 'name' => 'JWM '.$serial,
@@ -56,6 +59,9 @@ class ProvisionJwmReader extends Command
                 'updated_at' => now(),
             ]);
             $reader = DB::table('jwm_devices')->where($identity)->lockForUpdate()->first();
+            if ($reader->deleted_at !== null) {
+                throw ValidationException::withMessages(['serial' => 'This reader was deleted.']);
+            }
             $token = $user->createToken('JWM '.$serial, ['jwm:ingest']);
             DB::table('jwm_devices')->where('id', $reader->id)->update([
                 'bridge_token_id' => $token->accessToken->id,
@@ -65,10 +71,7 @@ class ProvisionJwmReader extends Command
 
             $start = now()->utc();
             $mapping = ['tenant_id' => $user->tenant_id, 'jwm_device_id' => $reader->id];
-            DB::table('jwm_guard_mappings')->updateOrInsert(
-                $mapping + ['external_id_hash' => hash('sha256', $guardTag)],
-                ['external_id' => $guardTag, 'guard_id' => $guard->id, 'updated_at' => $start],
-            );
+            $setup->mapGuard($guard, $reader->id, $guardTag);
             foreach ($checkpoints as $checkpoint) {
                 DB::table('jwm_checkpoint_mappings')->updateOrInsert(
                     $mapping + ['external_id_hash' => hash('sha256', $checkpoint['tag'])],

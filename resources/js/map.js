@@ -140,7 +140,19 @@ function applyLayers(entry, options) {
     markers.forEach((marker) => {
         const point = [Number(marker.lat), Number(marker.lng)];
         bounds.push(point);
-        if (marker.alarmId) {
+        if (marker.sosId != null) {
+            const pin = L.marker(point, {
+                title: marker.label,
+                zIndexOffset: 2000,
+                icon: L.divIcon({
+                    className: 'tracking-alarm tracking-sos' + (marker.critical ? ' tracking-alarm--critical' : ''),
+                    html: '<span aria-hidden="true">SOS</span>',
+                    iconSize: [46, 46],
+                    iconAnchor: [23, 23],
+                }),
+            }).bindPopup(popupHtml(marker)).addTo(layers);
+            pin.getElement()?.setAttribute('aria-label', marker.label);
+        } else if (marker.alarmId) {
             const key = point.map((coordinate) => coordinate.toFixed(6)).join(':');
             if (!alarmsByPosition.has(key)) alarmsByPosition.set(key, []);
             alarmsByPosition.get(key).push(marker);

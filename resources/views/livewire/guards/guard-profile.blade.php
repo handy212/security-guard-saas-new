@@ -314,6 +314,41 @@
             </div>
         @endif
 
+        @if ($activeTab === 'profile' && ($patrolReaders->isNotEmpty() || $readerMappings->isNotEmpty()))
+            <x-section-card title="Patrol reader IDs" compact>
+                @if ($readerMappings->isNotEmpty())
+                    <ul class="mb-3 divide-y divide-zinc-200 text-sm dark:divide-zinc-700">
+                        @foreach ($readerMappings as $mapping)
+                            <li class="flex flex-wrap justify-between gap-2 py-2">
+                                <span>{{ $mapping->name }}</span>
+                                <div class="flex items-center gap-3">
+                                    <span class="font-mono">{{ $mapping->external_id }}</span>
+                                    @can('update', $guard)
+                                        <button type="button" class="table-action-danger" wire:click="removeReaderMapping({{ $mapping->id }})"
+                                            wire:confirm="Remove this patrol reader ID mapping?" aria-label="Remove Guard ID {{ $mapping->external_id }}">Remove</button>
+                                    @endcan
+                                </div>
+                            </li>
+                        @endforeach
+                    </ul>
+                @endif
+                @can('update', $guard)
+                    @if ($patrolReaders->isNotEmpty())
+                        <form wire:submit="saveReaderMapping" class="grid items-end gap-3 sm:grid-cols-3">
+                            <x-select wire:model="readerForm.reader_id" label="Patrol reader">
+                                <option value="">Select reader</option>
+                                @foreach ($patrolReaders as $reader)
+                                    <option value="{{ $reader->id }}">{{ $reader->name }} · {{ $reader->reader_number }}</option>
+                                @endforeach
+                            </x-select>
+                            <x-input wire:model="readerForm.tag" label="Guard ID from reader" maxlength="100" />
+                            <div><x-button size="sm" type="submit">Save mapping</x-button></div>
+                        </form>
+                    @endif
+                @endcan
+            </x-section-card>
+        @endif
+
         @if ($activeTab === 'availability')
             <div class="page-split">
                 <x-section-card class="!h-auto" title="Weekly availability" description="Available windows set working hours. Unavailable windows block scheduling.">

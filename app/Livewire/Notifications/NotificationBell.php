@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Notifications;
 
+use App\Models\SosAlert;
 use App\Services\NotificationDispatcher;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
@@ -50,7 +51,13 @@ class NotificationBell extends Component
             $noticeUrl = route('notifications.index', absolute: false);
         }
 
+        $openSos = $user && NotificationDispatcher::canAccessDispatchChannel($user)
+            ? SosAlert::forTenant($user->tenant_id)->where('status', 'open')
+                ->with('assignedGuard')->latest('id')->limit(10)->get()
+            : collect();
+
         return view('livewire.notifications.notification-bell', [
+            'openSos' => $openSos,
             'notifications' => $notifications,
             'routineNotice' => $notice ? [
                 'id' => $notice->id,

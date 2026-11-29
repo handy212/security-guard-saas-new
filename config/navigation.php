@@ -116,6 +116,7 @@ return [
         ['href' => '/settings/audit-log', 'label' => 'Audit trail', 'permission' => 'audit.view'],
         ['href' => '/settings/team', 'label' => 'Team passwords', 'permission' => 'settings.manage'],
         ['href' => '/settings/two-factor', 'label' => 'Two-Factor Auth', 'permission' => null],
+        ['href' => '/settings/patrol-readers', 'label' => 'Patrol readers', 'icon' => 'patrols', 'permission' => 'settings.manage'],
         ['href' => '/settings/webhooks', 'label' => 'Webhooks', 'permission' => 'settings.manage', 'feature' => 'webhooks'],
         ['href' => '/settings/notifications', 'label' => 'Notification templates', 'permission' => 'settings.manage'],
         ['href' => '/mobile/offline-sync', 'label' => 'Offline Sync', 'permission' => 'mobile.use'],

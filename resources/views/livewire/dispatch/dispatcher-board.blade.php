@@ -8,6 +8,8 @@
             <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-accent-600 text-white"><x-nav-icon name="dispatch" class="size-5" /></span>
         </x-slot:headingIcon>
         <x-slot:actions>
+            <x-button size="sm" variant="secondary" x-data
+                x-on:click="$dispatch('guardcore-test-alarm-audio')">Enable / test alarm sound</x-button>
             <x-button size="sm" variant="secondary" :href="route('dispatch.deployments')" wire:navigate>Dispatch duty</x-button>
             <div class="dispatch-metrics dispatch-heading-metrics" aria-label="Dispatch totals">
                 <x-stat-card compact label="Critical" :value="$stats['critical']" icon="incidents" tone="danger" wire:click="applyStatFilter('critical')" :active="$priorityFilter === 'critical'" />
@@ -19,7 +21,7 @@
         </x-slot:actions>
 
         @if($sosAlerts->isNotEmpty())
-            <section id="dispatch-sos" class="card-surface scroll-mt-20 overflow-hidden border-red-200/90 dark:border-red-900/50">
+            <section id="dispatch-sos" class="card-surface scroll-mt-20 overflow-hidden border-l-4 border-red-600 dark:border-red-900/50">
                 <div class="card-header border-red-100 bg-red-50/80 dark:border-red-900/40 dark:bg-red-950/40">
                     <div class="flex items-center gap-2">
                         <span class="relative flex h-2.5 w-2.5" aria-hidden="true">
@@ -36,7 +38,7 @@
                     @foreach($sosAlerts as $alert)
                         <div class="flex flex-wrap items-start justify-between gap-3 bg-red-50/40 px-4 py-3 dark:bg-red-950/20" wire:key="sos-{{ $alert->id }}">
                             <div class="min-w-0">
-                                <div class="font-semibold text-red-900 dark:text-red-100">{{ $alert->assignedGuard?->full_name ?? 'Guard' }}</div>
+                                <div class="font-semibold text-red-900 dark:text-red-100">{{ $alert->assignedGuard?->full_name ?? 'Guard #'.$alert->guard_id }}</div>
                                 <div class="text-xs text-red-700 dark:text-red-300">{{ $alert->site?->name }} · {{ $alert->message ?? 'SOS' }} · {{ $alert->raised_at?->diffForHumans() }}</div>
                                 <p class="mt-1 text-xs font-semibold text-red-800 dark:text-red-200">{{ $alert->status === 'open' ? 'Open — response needed' : 'Acknowledged' }}</p>
                             </div>
@@ -51,7 +53,7 @@
                                     <span wire:loading.remove wire:target="dispatchFromSos({{ $alert->id }})">Dispatch</span>
                                     <span wire:loading wire:target="dispatchFromSos({{ $alert->id }})">Creating dispatch…</span>
                                 </x-button>
-                                @if ($alert->latitude && $alert->longitude)
+                                @if ($alert->latitude !== null && $alert->longitude !== null)
                                     <x-button
                                         size="sm"
                                         variant="secondary"
