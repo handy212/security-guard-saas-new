@@ -70,7 +70,7 @@
                     @foreach ($sosAlerts as $alert)
                         <div class="flex flex-wrap items-center justify-between gap-3 bg-red-50/40 px-4 py-3 dark:bg-red-950/20" wire:key="track-sos-{{ $alert->id }}">
                             <div class="min-w-0 text-sm">
-                                <span class="font-semibold text-red-900 dark:text-red-100">{{ $alert->assignedGuard?->full_name ?? 'Guard #'.$alert->guard_id }}</span>
+                                <span class="font-semibold text-red-900 dark:text-red-100">{{ $alert->guardLabel() }}</span>
                                 <span class="text-red-700 dark:text-red-300"> · {{ $alert->site?->name ?? 'Unknown site' }}</span>
                                 <span class="text-xs text-red-600 dark:text-red-400"> · {{ $alert->raised_at?->diffForHumans() }}</span>
                             </div>

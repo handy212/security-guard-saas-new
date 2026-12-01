@@ -361,7 +361,9 @@ class PatrolBoard extends Component
                 ->where('verification_status', 'verified')
                 ->orderBy('first_name')
                 ->get(),
-            'patrolReaders' => $this->activeDrawer === 'assign' ? app(JwmReaderSetup::class)->readers($tenantId) : collect(),
+            'portableReaders' => $this->activeDrawer === 'assign'
+                ? app(JwmReaderSetup::class)->readers($tenantId)->whereNull('site_id')
+                : collect(),
             'availableFleet' => FleetVehicle::where('tenant_id', $tenantId)
                 ->where('status', VehicleStatus::AVAILABLE)
                 ->orderBy('plate_number')

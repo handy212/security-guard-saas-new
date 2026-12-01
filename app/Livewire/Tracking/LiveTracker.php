@@ -297,22 +297,29 @@ class LiveTracker extends Component
 
         $sosFallbacks = $locations->positionsForGuards($tenantId, $sosAlerts
             ->filter(fn (SosAlert $alert) => $alert->latitude === null || $alert->longitude === null)
-            ->pluck('guard_id')->unique()->values()->all());
+            ->pluck('guard_id')->filter()->unique()->values()->all());
         $sosMarkers = $sosAlerts->mapWithKeys(function (SosAlert $alert) use ($sosFallbacks): array {
             $hasFix = $alert->latitude !== null && $alert->longitude !== null;
             $fallback = $sosFallbacks->get($alert->guard_id);
-            if (! $hasFix && ! $fallback) {
+            $site = $alert->site;
+            $hasSiteLocation = $site?->latitude !== null && $site->longitude !== null;
+            if (! $hasFix && ! $fallback && ! $hasSiteLocation) {
                 return [];
             }
 
+            $location = match (true) {
+                $hasFix => 'Alarm location',
+                $fallback !== null => 'Last known position '.$fallback->recorded_at->diffForHumans(),
+                default => 'Site location · '.$site->name,
+            };
+
             return [$alert->id => [
-                'lat' => (float) ($hasFix ? $alert->latitude : $fallback->latitude),
-                'lng' => (float) ($hasFix ? $alert->longitude : $fallback->longitude),
+                'lat' => (float) ($hasFix ? $alert->latitude : ($fallback->latitude ?? $site->latitude)),
+                'lng' => (float) ($hasFix ? $alert->longitude : ($fallback->longitude ?? $site->longitude)),
                 'sosId' => $alert->id,
                 'critical' => $alert->status === 'open',
-                'label' => 'SOS · '.($alert->assignedGuard?->full_name ?? 'Guard #'.$alert->guard_id),
-                'meta' => ($alert->status === 'open' ? 'Response needed' : 'Acknowledged')
-                    .' · '.($hasFix ? 'Alarm location' : 'Last known position '.$fallback->recorded_at->diffForHumans()),
+                'label' => 'SOS · '.$alert->guardLabel(),
+                'meta' => ($alert->status === 'open' ? 'Response needed' : 'Acknowledged').' · '.$location,
                 'url' => route('dispatch.control-room').'#dispatch-sos',
             ]];
         });

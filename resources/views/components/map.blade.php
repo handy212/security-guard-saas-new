@@ -8,6 +8,7 @@
     'polyline' => [],
     'circles' => [],
     'fitBounds' => true,
+    'maxFitZoom' => 16,
     'viewportKey' => null,
 ])
 
@@ -20,6 +21,7 @@
         'polyline' => $polyline,
         'circles' => $circles,
         'fitBounds' => (bool) $fitBounds,
+        'maxFitZoom' => (int) $maxFitZoom,
         'viewportKey' => $viewportKey,
     ];
 @endphp

@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Livewire\Settings\PatrolReaders;
 use App\Models\Guard;
+use App\Models\Site;
 use App\Models\Tenant;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -22,22 +23,32 @@ class PatrolReaderSettingsTest extends TestCase
         app()->instance('currentTenant', $admin->tenant);
         setPermissionsTeamId($admin->tenant_id);
 
+        $site = Site::where('tenant_id', $admin->tenant_id)->firstOrFail();
+
         $screen = Livewire::actingAs($admin)->test(PatrolReaders::class)
             ->call('openForm')
             ->set('form.name', 'Gate reader')
             ->set('form.reader_number', '00025020567')
+            ->set('form.client_account_id', (string) $site->client_account_id)
+            ->set('form.site_id', (string) $site->id)
             ->call('save')
             ->assertHasNoErrors()
             ->assertSee('Gate reader');
 
         $reader = DB::table('jwm_devices')->where('reader_number', '00025020567')->firstOrFail();
 
+        $this->assertEquals($site->id, $reader->site_id);
+        $this->assertEquals($site->client_account_id, $reader->client_account_id);
+
         $screen->call('edit', $reader->id)
+            ->assertSet('form.site_id', (string) $site->id)
+            ->set('form.client_account_id', '')
+            ->assertSet('form.site_id', '')
             ->set('form.name', 'Main gate reader')
             ->set('form.reader_number', '999')
             ->call('save')
             ->assertSee('Main gate reader');
-        $this->assertDatabaseHas('jwm_devices', ['id' => $reader->id, 'reader_number' => '00025020567']);
+        $this->assertDatabaseHas('jwm_devices', ['id' => $reader->id, 'reader_number' => '00025020567', 'client_account_id' => null, 'site_id' => null]);
 
         $screen->call('rotateToken', $reader->id)->assertSee('New gateway token');
         $oldTokenId = DB::table('jwm_devices')->where('id', $reader->id)->value('bridge_token_id');
@@ -49,7 +60,18 @@ class PatrolReaderSettingsTest extends TestCase
 
         $screen->call('setActive', $reader->id, false)->assertDontSee('New gateway token');
         $this->assertDatabaseHas('jwm_devices', ['id' => $reader->id, 'is_active' => false]);
-        $screen->call('setActive', $reader->id, true);
+        $screen->set('search', '020567')
+            ->set('readerStatus', 'active')
+            ->assertDontSee('Main gate reader')
+            ->assertSee('No readers match these filters.')
+            ->set('readerStatus', 'inactive')
+            ->assertSee('Main gate reader')
+            ->set('search', 'Main gate')
+            ->assertSee('Main gate reader')
+            ->call('clearFilters')
+            ->assertSet('search', '')
+            ->assertSet('readerStatus', '')
+            ->call('setActive', $reader->id, true);
         $this->assertDatabaseHas('jwm_devices', ['id' => $reader->id, 'is_active' => true]);
     }
 

@@ -1354,9 +1354,8 @@
 
     @media (min-width: 1280px) {
         .id-card-settings-grid {
-            grid-template-columns: minmax(0, 400px) minmax(300px, 360px);
+            grid-template-columns: minmax(0, 1fr) minmax(320px, 380px);
             align-items: start;
-            justify-content: start;
         }
     }
 
@@ -2549,3 +2548,77 @@ html.sidebar-collapsed .workspace-sidebar > nav > div:first-child { padding-inli
 .leaflet-bar .map-fit-button:hover,
 .leaflet-bar .map-fit-button:focus-visible { background: #f4f4f5; }
 .leaflet-bar .map-fit-button:disabled { color: #71717a; cursor: default; }
+
+.site-map-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem 1.25rem;
+    font-size: .8125rem;
+}
+
+.site-map-legend li {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+}
+
+.site-map-marker,
+.leaflet-marker-icon.site-map-marker {
+    display: inline-grid;
+    place-items: center;
+    border: 2px solid white;
+    color: white;
+    font-size: .75rem;
+    font-weight: 700;
+    line-height: 1;
+    box-shadow: 0 1px 5px #0006;
+}
+
+.site-map-marker--property {
+    border-radius: 8px;
+    background: #1d4ed8;
+}
+
+.site-map-marker--property svg {
+    width: 60%;
+    height: 60%;
+}
+
+.site-map-marker--checkpoint {
+    border-radius: 50%;
+    background: #047857;
+}
+
+.site-map-legend .site-map-marker,
+.site-map-geofence-key {
+    width: 1.5rem;
+    height: 1.5rem;
+}
+
+.site-map-geofence-key {
+    border: 1.5px solid #1d4ed8;
+    border-radius: 50%;
+    background: #1d4ed817;
+}
+
+.dark [data-guard-core-pro-map].leaflet-container {
+    background: #18181b;
+}
+
+.dark [data-guard-core-pro-map] .leaflet-tile-pane {
+    filter: invert(.92) hue-rotate(180deg) saturate(.65);
+}
+
+.dark [data-guard-core-pro-map] :is(.leaflet-bar a, .map-fit-button, .leaflet-control-attribution, .leaflet-popup-content-wrapper, .leaflet-popup-tip) {
+    background: #27272a;
+    color: #f4f4f5;
+}
+
+.dark [data-guard-core-pro-map] :is(.leaflet-bar a:hover, .map-fit-button:hover) {
+    background: #3f3f46;
+}
+
+.dark [data-guard-core-pro-map] :is(.leaflet-control-attribution a, .leaflet-popup-content a) {
+    color: #93c5fd;
+}

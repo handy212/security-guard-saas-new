@@ -1,3 +1,7 @@
+const sosAudioByUser = new Map();
+const audioReady = 'Alarm audio ready';
+const audioNeedsClick = 'Click Enable alarm audio to start sound.';
+
 export function operationalAlarms(open, tenantId, userId) {
     let connection;
     let subscription;
@@ -5,8 +9,8 @@ export function operationalAlarms(open, tenantId, userId) {
     let observer;
     let root;
     let audio;
-    let sosAudio;
-    let sosEnabled = false;
+    const sos = sosAudioByUser.get(userId) ?? { audio: null, enabled: false, lastPlayedAt: 0, playing: false };
+    sosAudioByUser.set(userId, sos);
     const played = new Set();
     const seenNotices = new Set();
     let pollTimer;
@@ -18,6 +22,13 @@ export function operationalAlarms(open, tenantId, userId) {
         preferences = JSON.parse(localStorage.getItem(settingsKey) || '{}') ?? {};
     } catch {
         // The browser may restrict local storage.
+    }
+
+    async function playSos(volume) {
+        sos.audio ??= new Audio(root.dataset.sosAudioUrl);
+        sos.audio.volume = Math.max(0.5, volume);
+        sos.audio.currentTime = 0;
+        await sos.audio.play();
     }
 
     async function play(volume = 0.25, urgent = false) {
@@ -49,8 +60,8 @@ export function operationalAlarms(open, tenantId, userId) {
     return {
         open,
         minimized: false,
-        audioState: 'Audio permission required',
-        sosAudioStatus: '',
+        audioState: sos.enabled ? audioReady : audioNeedsClick,
+        enablingAudio: false,
         volume: preferences.volume ?? 25,
         routineToasts: preferences.routineToasts ?? true,
         notice: null,
@@ -91,6 +102,7 @@ export function operationalAlarms(open, tenantId, userId) {
             window.addEventListener('online', refresh);
             this.removeOnlineListener = () => window.removeEventListener('online', refresh);
             this.connect();
+            this.playPendingAlarms();
             let previousAlarmCount = Number(root.dataset.criticalCount);
             observer = new MutationObserver(() => {
                 const alarmCount = Number(root.dataset.criticalCount);
@@ -101,11 +113,15 @@ export function operationalAlarms(open, tenantId, userId) {
             });
             observer.observe(root, { attributes: true, attributeFilter: ['data-alarm-ids', 'data-sos-alarm-ids', 'data-critical-count', 'data-routine-notice'] });
             pollTimer = setInterval(() => {
-                if (document.hidden && !sosEnabled) return;
+                if (document.hidden && !sos.enabled) return;
                 const connected = connection?.connector.pusher.connection.state === 'connected'
                     && inboxSubscription?.subscription?.subscribed
                     && (!tenantId || subscription?.subscription?.subscribed);
-                if (Date.now() - refreshedAt >= (connected && !sosEnabled ? 60000 : 15000)) refresh();
+                if (Date.now() - refreshedAt >= (connected && !sos.enabled ? 60000 : 15000)) {
+                    refresh();
+                } else {
+                    this.playPendingAlarms();
+                }
             }, 15000);
         },
         destroy() {
@@ -118,7 +134,7 @@ export function operationalAlarms(open, tenantId, userId) {
             subscription?.stopListening('.operational-alerts.changed');
             subscription?.stopListening('.sos.raised');
             audio?.close();
-            sosAudio?.pause();
+            sos.audio?.pause();
         },
         updateNotice(show = true) {
             const notice = JSON.parse(root?.dataset.routineNotice || 'null');
@@ -138,42 +154,73 @@ export function operationalAlarms(open, tenantId, userId) {
             this.$nextTick(() => this.$refs.heading?.focus());
         },
         async enableAudio() {
-            try {
-                audio ??= new AudioContext();
+            if (this.enablingAudio) return;
+            this.enablingAudio = true;
+            const volume = this.volume / 100;
+            const resume = async () => {
+                const AudioContextClass = window.AudioContext ?? window.webkitAudioContext;
+                if (!AudioContextClass) return;
+                audio ??= new AudioContextClass();
                 await audio.resume();
-                this.audioState = audio.state === 'running' ? 'Alarm audio ready' : 'Audio permission required';
-                await this.playPendingAlarms();
-            } catch {
-                this.audioState = 'Audio unavailable';
-            }
-        },
-        async testAlarmAudio() {
+            };
+            const media = playSos(volume).then(() => {
+                sos.enabled = true;
+                sos.lastPlayedAt = Date.now();
+                this.audioState = audioReady;
+            }, error => {
+                sos.enabled = false;
+                throw error;
+            });
+            // Start both audio paths within the original click.
+            const tone = resume().catch(error => error);
             try {
-                sosAudio ??= new Audio(root.dataset.sosAudioUrl);
-                sosAudio.volume = Math.max(0.5, this.volume / 100);
-                sosAudio.currentTime = 0;
-                await sosAudio.play();
-                sosEnabled = true;
-                this.sosAudioStatus = 'Test tone playing · SOS sound enabled';
-            } catch (error) {
-                sosEnabled = false;
-                this.sosAudioStatus = error.name === 'NotAllowedError'
-                    ? 'Firefox blocked sound. Allow audio for this site and retry.'
-                    : 'The test tone could not play.';
+                const [mediaResult] = await Promise.allSettled([media]);
+                if (mediaResult.status === 'fulfilled') return;
+
+                let timeout;
+                const toneError = await Promise.race([tone, new Promise(resolve => { timeout = setTimeout(resolve, 1500); })]);
+                clearTimeout(timeout);
+                if (await play(volume, true)) {
+                    this.audioState = audioReady;
+                } else {
+                    const blocked = [mediaResult.reason, toneError].some(error => error?.name === 'NotAllowedError');
+                    this.audioState = blocked ? 'Browser blocked alarm audio. Click Enable alarm audio to retry.' : 'Alarm sound could not play. Click Enable alarm audio to retry.';
+                }
+            } finally {
+                this.enablingAudio = false;
             }
         },
-        async previewAudio(urgent = false) {
+        async previewAudio() {
             if (this.previewing) return;
             this.previewing = true;
             try {
-                playback = playback.then(() => play(this.volume / 100, urgent)).catch(() => { this.audioState = 'Audio unavailable'; });
+                playback = playback.then(() => sos.enabled ? playSos(this.volume / 100) : play(this.volume / 100))
+                    .catch(() => { this.audioState = 'Alarm preview could not play.'; });
                 await playback;
             } finally {
                 this.previewing = false;
             }
         },
+        async ringOpenSos(hasNewSos) {
+            const openSos = root?.dataset.sosAlarmIds?.split(',').some(Boolean);
+            if (!sos.enabled || sos.playing) return false;
+            if (!hasNewSos && (!openSos || !sos.audio.paused || Date.now() - sos.lastPlayedAt < 15000)) return false;
+
+            sos.playing = true;
+            try {
+                await playSos(this.volume / 100);
+                sos.lastPlayedAt = Date.now();
+                return true;
+            } catch {
+                sos.enabled = false;
+                if (audio?.state !== 'running') this.audioState = 'Alarm audio stopped. Click Enable alarm audio to retry.';
+                return false;
+            } finally {
+                sos.playing = false;
+            }
+        },
         async playPendingAlarms(newSosId = null) {
-            if (!sosEnabled && this.audioState !== 'Alarm audio ready') return;
+            if (this.enablingAudio || (!sos.enabled && audio?.state !== 'running')) return;
 
             const playOnce = async () => {
                 const ids = new Set((root?.dataset.alarmIds ?? '').split(',').filter(Boolean));
@@ -186,22 +233,11 @@ export function operationalAlarms(open, tenantId, userId) {
                         return true;
                     }
                 });
-                const sosIds = (root?.dataset.sosAlarmIds ?? '').split(',');
-                const urgent = fresh.filter(id => id === newSosId || sosIds.includes(id));
-                const routine = fresh.filter(id => !urgent.includes(id));
+                const urgent = fresh.filter(id => id.startsWith('sos-'));
+                const routine = fresh.filter(id => !id.startsWith('sos-'));
                 const sounded = [];
-                if (urgent.length && sosEnabled) {
-                    try {
-                        sosAudio.currentTime = 0;
-                        await sosAudio.play();
-                        sounded.push(...urgent);
-                    } catch {
-                        sosEnabled = false;
-                        this.sosAudioStatus = 'SOS sound blocked. Play the test tone again.';
-                    }
-                } else if (urgent.length && await play(this.volume / 100, true)) {
-                    sounded.push(...urgent);
-                }
+                const rangSos = await this.ringOpenSos(urgent.length > 0);
+                if (urgent.length && (rangSos || await play(this.volume / 100, true))) sounded.push(...urgent);
                 if (routine.length && await play(this.volume / 100)) sounded.push(...routine);
 
                 if (sounded.length) {
@@ -213,8 +249,8 @@ export function operationalAlarms(open, tenantId, userId) {
                             // Some browser profiles disallow persistent storage.
                         }
                     }
-                } else if (audio?.state !== 'running') {
-                    this.audioState = 'Audio permission required';
+                } else if (!sos.enabled && audio?.state !== 'running' && this.audioState === audioReady) {
+                    this.audioState = audioNeedsClick;
                 }
             };
             const playAcrossTabs = () => navigator.locks

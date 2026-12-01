@@ -38,7 +38,7 @@
                     @foreach($sosAlerts as $alert)
                         <div class="flex flex-wrap items-start justify-between gap-3 bg-red-50/40 px-4 py-3 dark:bg-red-950/20" wire:key="sos-{{ $alert->id }}">
                             <div class="min-w-0">
-                                <div class="font-semibold text-red-900 dark:text-red-100">{{ $alert->assignedGuard?->full_name ?? 'Guard #'.$alert->guard_id }}</div>
+                                <div class="font-semibold text-red-900 dark:text-red-100">{{ $alert->guardLabel() }}</div>
                                 <div class="text-xs text-red-700 dark:text-red-300">{{ $alert->site?->name }} · {{ $alert->message ?? 'SOS' }} · {{ $alert->raised_at?->diffForHumans() }}</div>
                                 <p class="mt-1 text-xs font-semibold text-red-800 dark:text-red-200">{{ $alert->status === 'open' ? 'Open — response needed' : 'Acknowledged' }}</p>
                             </div>

@@ -26,6 +26,8 @@ class SosAlertNotification extends Notification implements ShouldQueue
             'body' => $this->alert->message ?? 'A guard has raised an SOS alert.',
             'action_url' => '/dispatch',
             'type' => 'sos',
+            'event_type' => 'sos.raised',
+            'severity' => 'critical',
         ];
     }
 
@@ -33,8 +35,10 @@ class SosAlertNotification extends Notification implements ShouldQueue
     {
         return (new MailMessage)
             ->subject('SOS ALERT — immediate attention required')
-            ->line($this->alert->message ?? 'A guard has raised an SOS alert.')
-            ->line('Location: '.$this->alert->latitude.', '.$this->alert->longitude)
+            ->line($this->toDatabase($notifiable)['body'])
+            ->line('Location: '.($this->alert->latitude !== null && $this->alert->longitude !== null
+                ? $this->alert->latitude.', '.$this->alert->longitude
+                : ($this->alert->site?->name ?? 'Unavailable')))
             ->action('Open control room', url('/dispatch'));
     }
 }

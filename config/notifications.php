@@ -13,6 +13,7 @@ return [
     ],
 
     'routine_severities' => [
+        'sos.raised' => 'critical',
         'alarm.overdue' => 'warning',
         'dispatch.guard_declined' => 'high',
         'patriot.connection_unavailable' => 'warning',

@@ -25,6 +25,7 @@ use App\Services\AssetManagementService;
 use App\Services\FleetService;
 use App\Services\JwmReaderSetup;
 use App\Services\ScheduleService;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
@@ -95,7 +96,8 @@ class FleetAndDeployFlowTest extends TestCase
         ]);
 
         $siteProfile = Livewire::actingAs($this->admin)->test(SiteProfile::class, ['site' => $site])
-            ->call('setTab', 'tours')
+            ->call('setTab', 'checkpoints')
+            ->assertSeeHtml('wire:submit="saveReaderMapping"')
             ->set('readerForm.checkpoint_id', $checkpoint->id)
             ->set('readerForm.reader_id', $readerId)
             ->set('readerForm.tag', '43002635E8')
@@ -172,6 +174,69 @@ class FleetAndDeployFlowTest extends TestCase
             ->assertSee($session->route->name);
     }
 
+    public function test_site_profile_patrol_reports_scope_filters_and_details_to_the_site(): void
+    {
+        $session = PatrolSession::whereHas('scans')->firstOrFail();
+        $site = $session->route->site;
+        $otherSite = Site::whereKeyNot($site->id)->firstOrFail();
+        $otherRoute = $session->route->replicate();
+        $otherRoute->fill(['site_id' => $otherSite->id, 'name' => 'Other site route'])->save();
+        $otherSession = $session->replicate();
+        $otherSession->fill(['patrol_route_id' => $otherRoute->id, 'started_at' => now()])->save();
+
+        $this->actingAs($this->admin)->get(route('sites.show', ['site' => $site, 'tab' => 'reports']))
+            ->assertOk()
+            ->assertSee('Patrol report')
+            ->assertSee('Reading history')
+            ->assertSee('Statistics')
+            ->assertSee('Omissions')
+            ->assertDontSee('Other site route');
+
+        $report = Livewire::actingAs($this->admin)->test(PatrolReports::class, ['siteScopeId' => $site->id])
+            ->assertDontSee('All sites')
+            ->set('siteId', (string) $otherSite->id)
+            ->assertDontSee('Other site route')
+            ->call('openSession', $session->id)
+            ->assertSet('sessionId', $session->id)
+            ->call('closeSession');
+
+        $this->expectException(ModelNotFoundException::class);
+        $report->call('openSession', $otherSession->id);
+    }
+
+    public function test_reader_omissions_include_scanless_patrols_at_the_site_where_the_reader_was_placed(): void
+    {
+        $session = PatrolSession::whereHas('scans')->firstOrFail();
+        $site = $session->route->site;
+        $otherSite = Site::forTenant($site->tenant_id)->whereKeyNot($site->id)->firstOrFail();
+        $readerId = DB::table('jwm_devices')->insertGetId([
+            'tenant_id' => $site->tenant_id, 'name' => 'Site reader', 'reader_number' => '25020567', 'site_id' => $site->id,
+        ]);
+        $session->route->update(['name' => 'Original site patrol']);
+        $scanless = $session->replicate();
+        $scanless->fill(['status' => 'missed', 'started_at' => now()->subHour()])->save();
+        $otherRoute = $session->route->replicate();
+        $otherRoute->fill(['site_id' => $otherSite->id, 'name' => 'Other site patrol'])->save();
+        $checkpoint = $session->route->checkpoints()->firstOrFail()->replicate();
+        $checkpoint->fill(['patrol_route_id' => $otherRoute->id, 'code' => 'OTHER-SITE-CHECKPOINT'])->save();
+        $otherScanless = $scanless->replicate();
+        $otherScanless->fill(['patrol_route_id' => $otherRoute->id])->save();
+
+        app(JwmReaderSetup::class)->updatePlacement($site->tenant_id, $readerId, [
+            'name' => 'Site reader', 'client_account_id' => $otherSite->client_account_id, 'site_id' => $otherSite->id,
+        ]);
+
+        $currentScanless = $otherScanless->replicate();
+        $currentScanless->fill(['started_at' => now()->addSecond()])->save();
+
+        Livewire::actingAs($this->admin)->test(PatrolReports::class)
+            ->call('showReport', 'omissions')
+            ->set('readerId', (string) $readerId)
+            ->assertSeeHtml('wire:key="report-session-'.$scanless->id.'"')
+            ->assertDontSeeHtml('wire:key="report-session-'.$otherScanless->id.'"')
+            ->assertSeeHtml('wire:key="report-session-'.$currentScanless->id.'"');
+    }
+
     public function test_fleet_vehicle_can_be_created_and_assigned_to_patrol(): void
     {
         $tenantId = $this->admin->tenant_id;
@@ -227,9 +292,16 @@ class FleetAndDeployFlowTest extends TestCase
         $readerId = DB::table('jwm_devices')->insertGetId([
             'tenant_id' => $tenantId, 'name' => 'Test reader', 'reader_number' => '25020567',
         ]);
+        DB::table('jwm_devices')->insert([
+            'tenant_id' => $tenantId, 'name' => 'Fixed-site reader', 'reader_number' => '25020568', 'site_id' => $site->id,
+        ]);
 
         $component = Livewire::actingAs($this->admin)
             ->test(PatrolBoard::class)
+            ->call('openAssignForm')
+            ->assertSeeHtml('wire:model="assignForm.reader_id"')
+            ->assertSee('Test reader')
+            ->assertDontSee('Fixed-site reader')
             ->set('assignForm.patrol_route_id', (string) $route->id)
             ->set('assignForm.guard_id', (string) $guard->id)
             ->set('assignForm.vehicle_id', (string) $vehicle->id)

@@ -54,6 +54,23 @@ function escapeAttr(value) {
     return String(value).replaceAll('"', '&quot;');
 }
 
+const propertyIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-4h4v4"/></svg>';
+
+function addSiteProfileMarker(layers, point, label, popup, type, html, anchor) {
+    const size = type === 'property' ? 36 : 30;
+    const marker = L.marker(point, {
+        title: label,
+        icon: L.divIcon({
+            className: 'site-map-marker site-map-marker--' + type,
+            html,
+            iconSize: [size, size],
+            iconAnchor: anchor ?? [size / 2, size / 2],
+            popupAnchor: [0, -(anchor?.[1] ?? size / 2)],
+        }),
+    }).bindPopup(popup).addTo(layers);
+    marker.getElement()?.setAttribute('aria-label', label);
+}
+
 const shieldSymbols = { protected: '✓', unprotected: '×', understaffed: '!', verification_required: '!', inactive: '–', not_scheduled: '–' };
 
 function drawSiteMarkers(entry, sites) {
@@ -136,6 +153,18 @@ function applyLayers(entry, options) {
     entry.sites = markers.filter((marker) => marker.siteId != null);
 
     const alarmsByPosition = new Map();
+    const checkpointsByPosition = new Map();
+    const propertyPositions = new Set();
+    const positionKey = (marker) => [Number(marker.lat).toFixed(6), Number(marker.lng).toFixed(6)].join(':');
+    for (const marker of markers) {
+        if (marker.icon === 'property') {
+            propertyPositions.add(positionKey(marker));
+        }
+        if (marker.icon !== 'checkpoint') continue;
+        const key = positionKey(marker);
+        if (!checkpointsByPosition.has(key)) checkpointsByPosition.set(key, []);
+        checkpointsByPosition.get(key).push(marker);
+    }
 
     markers.forEach((marker) => {
         const point = [Number(marker.lat), Number(marker.lng)];
@@ -164,10 +193,21 @@ function applyLayers(entry, options) {
                 icon: L.divIcon({ className: 'tracking-standby', html: 'S', iconSize: [28, 28], iconAnchor: [14, 14] }),
             }).bindPopup(popupHtml(marker)).addTo(layers);
             pin.getElement()?.setAttribute('aria-label', label);
-        } else if (marker.siteId == null) {
+        } else if (marker.icon === 'property') {
+            addSiteProfileMarker(layers, point, 'Property · ' + marker.label, popupHtml(marker), 'property', propertyIcon);
+        } else if (marker.icon !== 'checkpoint' && marker.siteId == null) {
             L.marker(point).bindPopup(popupHtml(marker)).addTo(layers);
         }
     });
+
+    for (const checkpoints of checkpointsByPosition.values()) {
+        const [first] = checkpoints;
+        const grouped = checkpoints.length > 1;
+        const label = grouped ? checkpoints.length + ' checkpoints' : 'Checkpoint · ' + first.label;
+        const symbol = grouped ? '+' + checkpoints.length : String(first.sequence);
+        const anchor = propertyPositions.has(positionKey(first)) ? [15, -22] : null;
+        addSiteProfileMarker(layers, [first.lat, first.lng], label, checkpoints.map(popupHtml).join('<hr>'), 'checkpoint', escapeHtml(symbol), anchor);
+    }
 
     for (const alarms of alarmsByPosition.values()) {
         const [first] = alarms;
@@ -214,6 +254,7 @@ function applyLayers(entry, options) {
 
     entry.bounds = bounds;
     entry.pointZoom = Number(options.zoom) || 14;
+    entry.maxFitZoom = Number(options.maxFitZoom) || 16;
     if (entry.fitButton) entry.fitButton.disabled = bounds.length === 0;
 
     const resetViewport = options.viewportKey == null || entry.viewportKey !== options.viewportKey;
@@ -234,14 +275,14 @@ function applyLayers(entry, options) {
     drawSiteMarkers(entry, entry.sites);
 }
 
-function fitVisibleLocations({ map, bounds, pointZoom }) {
+function fitVisibleLocations({ map, bounds, pointZoom, maxFitZoom }) {
     const visibleBounds = L.latLngBounds(bounds);
     if (!visibleBounds.isValid()) return;
 
     if (visibleBounds.getSouthWest().equals(visibleBounds.getNorthEast())) {
         map.setView(visibleBounds.getCenter(), pointZoom);
     } else {
-        map.fitBounds(visibleBounds, { padding: [28, 28], maxZoom: 16 });
+        map.fitBounds(visibleBounds, { padding: [28, 28], maxZoom: maxFitZoom });
     }
 }
 

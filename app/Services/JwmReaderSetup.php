@@ -5,21 +5,54 @@ namespace App\Services;
 use App\Models\Guard;
 use App\Models\PatrolCheckpoint;
 use App\Models\PatrolSession;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use stdClass;
 
 class JwmReaderSetup
 {
     public function readers(int $tenantId): Collection
     {
-        return $this->devices($tenantId)->orderBy('name')->get(['id', 'name', 'reader_number']);
+        return $this->devices($tenantId)->orderBy('name')->get(['id', 'name', 'reader_number', 'site_id']);
+    }
+
+    /** @param array{name: string, client_account_id: int|null, site_id: int|null} $placement */
+    public function updatePlacement(int $tenantId, int $readerId, array $placement): void
+    {
+        DB::transaction(function () use ($tenantId, $readerId, $placement): void {
+            $readers = DB::table('jwm_devices')->where('tenant_id', $tenantId)->whereNull('deleted_at');
+            $reader = (clone $readers)->lockForUpdate()->find($readerId);
+            abort_unless($reader, 404);
+
+            $changedAt = now()->utc();
+            $previousSiteId = $reader->site_id === null ? null : (int) $reader->site_id;
+            if ($previousSiteId !== $placement['site_id']) {
+                DB::table('jwm_device_placement_history')->insert([
+                    'jwm_device_id' => $readerId,
+                    'site_id' => $previousSiteId,
+                    'ended_at' => $changedAt,
+                ]);
+            }
+
+            $readers->where('id', $readerId)->update($placement + ['updated_at' => $changedAt]);
+        }, 3);
+    }
+
+    public function siteAt(stdClass $reader, CarbonInterface $occurredAt): ?int
+    {
+        $previous = DB::table('jwm_device_placement_history')->where('jwm_device_id', $reader->id)
+            ->where('ended_at', '>', $occurredAt)->orderBy('ended_at')->orderBy('id')->first(['site_id']);
+        $siteId = $previous === null ? $reader->site_id : $previous->site_id;
+
+        return $siteId === null ? null : (int) $siteId;
     }
 
     public function mapCheckpoint(PatrolCheckpoint $checkpoint, int $readerId, string $tag): void
     {
-        $this->map('jwm_checkpoint_mappings', 'patrol_checkpoint_id', $checkpoint->id, $checkpoint->tenant_id, $readerId, $tag);
+        $this->map('jwm_checkpoint_mappings', 'patrol_checkpoint_id', $checkpoint->id, $checkpoint->tenant_id, $readerId, $tag, $checkpoint->route->site_id);
     }
 
     public function mapGuard(Guard $guard, int $readerId, string $tag): void
@@ -41,11 +74,16 @@ class JwmReaderSetup
         }, 3);
     }
 
-    private function map(string $table, string $target, int $targetId, int $tenantId, int $readerId, string $tag): void
+    private function map(string $table, string $target, int $targetId, int $tenantId, int $readerId, string $tag, ?int $checkpointSiteId = null): void
     {
-        DB::transaction(function () use ($table, $target, $targetId, $tenantId, $readerId, $tag): void {
-            if (! $this->devices($tenantId)->lockForUpdate()->find($readerId)) {
+        DB::transaction(function () use ($table, $target, $targetId, $tenantId, $readerId, $tag, $checkpointSiteId): void {
+            $reader = $this->devices($tenantId)->lockForUpdate()->find($readerId);
+            if (! $reader) {
                 throw ValidationException::withMessages(['readerForm.reader_id' => 'Select an active reader from this company.']);
+            }
+
+            if ($checkpointSiteId !== null && $reader->site_id !== null && (int) $reader->site_id !== $checkpointSiteId) {
+                throw ValidationException::withMessages(['readerForm.reader_id' => 'Select a portable reader or a reader assigned to this site.']);
             }
 
             $key = ['tenant_id' => $tenantId, 'jwm_device_id' => $readerId];
@@ -74,10 +112,14 @@ class JwmReaderSetup
             throw ValidationException::withMessages(['assignForm.reader_id' => 'The guard needs a shift that ends after the patrol starts.']);
         }
 
-        if (! $this->devices($tenantId)->lockForUpdate()->find($readerId)
-            || ! DB::table('jwm_guard_mappings')->where([
-                'tenant_id' => $tenantId, 'jwm_device_id' => $readerId, 'guard_id' => $guardId,
-            ])->exists()) {
+        $reader = $this->devices($tenantId)->lockForUpdate()->find($readerId);
+        if ($reader?->site_id !== null) {
+            throw ValidationException::withMessages(['assignForm.reader_id' => 'Guards on shift at this site can use its reader automatically.']);
+        }
+
+        if (! $reader || ! DB::table('jwm_guard_mappings')->where([
+            'tenant_id' => $tenantId, 'jwm_device_id' => $readerId, 'guard_id' => $guardId,
+        ])->exists()) {
             throw ValidationException::withMessages(['assignForm.reader_id' => 'Map this guard’s device ID for the selected reader first.']);
         }
 

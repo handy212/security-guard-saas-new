@@ -18,6 +18,7 @@ use App\Http\Controllers\PlatformBrandingController;
 use App\Http\Controllers\PlatformTenantContextController;
 use App\Http\Controllers\PushSubscriptionController;
 use App\Http\Controllers\TenantFileController;
+use App\Http\Controllers\TourPlanOutputController;
 use App\Livewire\Analytics\AnalyticsDashboard;
 use App\Livewire\Assets\AssetIndex;
 use App\Livewire\Assets\CategoryIndex;
@@ -158,6 +159,8 @@ Route::middleware(['auth', 'tenant', 'plan.feature', 'two-factor'])->group(funct
     Route::get('/sites', SiteIndex::class)->name('sites.index');
     Route::redirect('/sites/compliance', '/compliance');
     Route::get('/sites/{site}', SiteProfile::class)->name('sites.show');
+    Route::get('/sites/{site}/tour-plans/{plan}/{format}', TourPlanOutputController::class)
+        ->whereNumber('plan')->whereIn('format', ['print', 'csv'])->name('sites.tour-plans.output');
     Route::get('/guards', GuardIndex::class)->name('guards.index');
     Route::redirect('/guards/know-your-guard', '/guards?tab=verification')->name('guards.kyg');
     Route::redirect('/guards/applications', '/guards?tab=applications')->name('guards.applications');

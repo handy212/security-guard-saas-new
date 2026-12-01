@@ -8,7 +8,6 @@ use App\Models\ClientAccount;
 use App\Models\DispatchEvent;
 use App\Models\PatriotAccountMapping;
 use App\Models\PatrolCheckpoint;
-use App\Models\PatrolRoute;
 use App\Models\PostOrder;
 use App\Models\ReportTemplate;
 use App\Models\ReportTemplateAssignment;
@@ -28,7 +27,11 @@ use App\Services\PatriotAccountProvisioner;
 use App\Services\SiteOverviewService;
 use App\Services\TenantFileStorageService;
 use App\Support\TenantContext;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
@@ -40,18 +43,33 @@ class SiteProfile extends Component
     use WithFileUploads;
 
     private const TABS = [
-        'overview', 'profile', 'contacts', 'post_orders', 'tasks', 'tours', 'kpis', 'files', 'reports',
+        'overview', 'profile', 'contacts', 'post_orders', 'tasks', 'tours', 'checkpoints', 'tour-plans', 'kpis', 'files', 'reports',
     ];
 
     private const TAB_ALIASES = [
         'settings' => 'profile',
         'notes' => 'contacts',
         'guards' => 'overview',
-        'tour_tags' => 'tours',
+        'tour_tags' => 'checkpoints',
         'geofence' => 'tours',
         'email_reports' => 'reports',
         'checklists' => 'kpis',
     ];
+
+    private const RECORD_EDITOR_PROPERTIES = [
+        'contact' => ['contactForm', 'editingContactId'],
+        'note' => ['noteForm', 'editingNoteId'],
+        'checklist' => ['checklistForm', 'editingChecklistId'],
+        'post' => ['postForm', 'editingPostId'],
+        'post-order' => ['postOrderForm', 'editingPostOrderId'],
+        'file' => ['documentForm', 'documentFile'],
+        'task' => ['taskForm', 'editingTaskId'],
+        'report-template' => ['reportAssignForm'],
+        'report-schedule' => ['reportForm'],
+    ];
+
+    #[Locked]
+    public ?string $recordEditor = null;
 
     #[Locked]
     public Site $site;
@@ -75,8 +93,6 @@ class SiteProfile extends Component
 
     public array $postOrderForm = ['site_post_id' => '', 'title' => '', 'instructions' => '', 'is_active' => true];
 
-    public array $tourForm = ['name' => '', 'description' => '', 'expected_duration_minutes' => 30, 'status' => 'active'];
-
     public array $tagForm = [
         'patrol_route_id' => '', 'name' => '', 'code' => '', 'sequence' => 1,
         'instructions' => '', 'latitude' => '', 'longitude' => '',
@@ -94,22 +110,40 @@ class SiteProfile extends Component
 
     public array $geofenceForm = [];
 
+    #[Locked]
+    public bool $geofenceDialogOpen = false;
+
     public $documentFile;
 
+    public $checkpointImportFile;
+
+    public string $checkpointImportRouteId = '';
+
+    #[Locked]
+    public bool $checkpointImportOpen = false;
+
+    #[Locked]
     public ?int $editingContactId = null;
 
+    #[Locked]
     public ?int $editingPostId = null;
 
+    #[Locked]
     public ?int $editingPostOrderId = null;
 
-    public ?int $editingTourId = null;
-
+    #[Locked]
     public ?int $editingTourTagId = null;
 
+    #[Locked]
+    public bool $checkpointFormOpen = false;
+
+    #[Locked]
     public ?int $editingTaskId = null;
 
+    #[Locked]
     public ?int $editingChecklistId = null;
 
+    #[Locked]
     public ?int $editingNoteId = null;
 
     public function mount(Site $site): void
@@ -129,7 +163,13 @@ class SiteProfile extends Component
 
     public function setTab(string $tab): void
     {
+        $this->closeRecordEditor();
         $this->activeTab = $this->resolveTab($tab);
+    }
+
+    public function updatedActiveTab(): void
+    {
+        $this->setTab($this->activeTab);
     }
 
     private function resolveTab(string $tab): string
@@ -219,12 +259,26 @@ class SiteProfile extends Component
         session()->flash('status', $reference ? 'Patriot site link saved.' : 'Patriot site link removed.');
     }
 
+    public function openGeofenceDialog(): void
+    {
+        $this->authorize('update', $this->site);
+        $this->closeGeofenceDialog();
+        $this->geofenceDialogOpen = true;
+    }
+
+    public function closeGeofenceDialog(): void
+    {
+        $this->loadGeofenceForm();
+        $this->resetValidation('geofenceForm.*');
+        $this->geofenceDialogOpen = false;
+    }
+
     public function saveGeofence(): void
     {
         $this->authorize('update', $this->site);
         $data = $this->validate([
-            'geofenceForm.latitude' => 'nullable|numeric',
-            'geofenceForm.longitude' => 'nullable|numeric',
+            'geofenceForm.latitude' => 'nullable|required_with:geofenceForm.longitude|numeric|between:-90,90',
+            'geofenceForm.longitude' => 'nullable|required_with:geofenceForm.latitude|numeric|between:-180,180',
             'geofenceForm.geofence_radius_meters' => 'integer|min:10|max:5000',
         ])['geofenceForm'];
 
@@ -233,8 +287,35 @@ class SiteProfile extends Component
 
         $this->site->update($data);
         $this->site->refresh();
-        $this->loadGeofenceForm();
+        $this->closeGeofenceDialog();
         session()->flash('status', 'Geofence updated.');
+    }
+
+    public function openRecordEditor(string $editor): void
+    {
+        $this->authorize('update', $this->site);
+        abort_unless(isset(self::RECORD_EDITOR_PROPERTIES[$editor]), 404);
+
+        $this->closeRecordEditor();
+        $this->resetRecordEditor($editor);
+        $this->recordEditor = $editor;
+    }
+
+    public function closeRecordEditor(): void
+    {
+        if ($this->recordEditor !== null) {
+            $this->resetRecordEditor($this->recordEditor);
+        }
+    }
+
+    private function resetRecordEditor(string $editor): void
+    {
+        $properties = self::RECORD_EDITOR_PROPERTIES[$editor];
+        $this->reset($properties);
+        $this->resetValidation([$properties[0].'.*', ...array_slice($properties, 1)]);
+        if ($this->recordEditor === $editor) {
+            $this->recordEditor = null;
+        }
     }
 
     public function saveContact(): void
@@ -254,14 +335,16 @@ class SiteProfile extends Component
             SiteEmergencyContact::create($data + ['tenant_id' => TenantContext::id(), 'site_id' => $this->site->id]);
         }
 
-        $this->resetContactForm();
+        $this->resetRecordEditor('contact');
         $this->reloadSite();
         session()->flash('status', 'Contact saved.');
     }
 
     public function editContact(int $id): void
     {
+        $this->authorize('update', $this->site);
         $contact = SiteEmergencyContact::query()->where('site_id', $this->site->id)->findOrFail($id);
+        $this->openRecordEditor('contact');
         $this->editingContactId = $contact->id;
         $this->contactForm = $contact->only(['name', 'role', 'phone', 'email', 'priority']);
     }
@@ -286,7 +369,7 @@ class SiteProfile extends Component
             session()->flash('status', 'Note added.');
         }
 
-        $this->resetNoteForm();
+        $this->resetRecordEditor('note');
         $this->reloadSite();
     }
 
@@ -294,6 +377,7 @@ class SiteProfile extends Component
     {
         $this->authorize('update', $this->site);
         $note = SiteNote::query()->where('site_id', $this->site->id)->findOrFail($id);
+        $this->openRecordEditor('note');
         $this->editingNoteId = $note->id;
         $this->noteForm = $note->only(['body', 'is_internal']);
     }
@@ -327,8 +411,7 @@ class SiteProfile extends Component
             'client_visible' => (bool) $data['documentForm']['client_visible'],
         ]);
 
-        $this->documentForm = ['title' => '', 'document_type' => 'general', 'expires_on' => '', 'client_visible' => false];
-        $this->reset('documentFile');
+        $this->resetRecordEditor('file');
         $this->reloadSite();
         session()->flash('status', 'File uploaded.');
     }
@@ -360,7 +443,7 @@ class SiteProfile extends Component
             session()->flash('status', 'Post added.');
         }
 
-        $this->resetPostForm();
+        $this->resetRecordEditor('post');
         $this->reloadSite();
     }
 
@@ -368,6 +451,7 @@ class SiteProfile extends Component
     {
         $this->authorize('update', $this->site);
         $post = SitePost::query()->where('site_id', $this->site->id)->findOrFail($id);
+        $this->openRecordEditor('post');
         $this->editingPostId = $post->id;
         $this->postForm = $post->only(['name', 'description', 'required_guards', 'status']);
     }
@@ -403,7 +487,7 @@ class SiteProfile extends Component
             session()->flash('status', 'Post order added.');
         }
 
-        $this->resetPostOrderForm();
+        $this->resetRecordEditor('post-order');
         $this->reloadSite();
     }
 
@@ -411,6 +495,7 @@ class SiteProfile extends Component
     {
         $this->authorize('update', $this->site);
         $order = PostOrder::query()->where('site_id', $this->site->id)->findOrFail($id);
+        $this->openRecordEditor('post-order');
         $this->editingPostOrderId = $order->id;
         $this->postOrderForm = [
             'site_post_id' => $order->site_post_id ?? '',
@@ -427,54 +512,42 @@ class SiteProfile extends Component
         $this->reloadSite();
     }
 
-    public function addTour(): void
+    public function openCheckpointForm(): void
     {
         $this->authorize('update', $this->site);
-        $data = $this->validate([
-            'tourForm.name' => 'required|string|max:255',
-            'tourForm.description' => 'nullable|string|max:1000',
-            'tourForm.expected_duration_minutes' => 'integer|min:5',
-            'tourForm.status' => 'required|in:active,inactive',
-        ])['tourForm'];
+        $this->closeCheckpointForm();
 
-        if ($this->editingTourId) {
-            PatrolRoute::query()->where('site_id', $this->site->id)->findOrFail($this->editingTourId)->update($data);
-            session()->flash('status', 'Site tour updated.');
-        } else {
-            PatrolRoute::create($data + ['tenant_id' => TenantContext::id(), 'site_id' => $this->site->id]);
-            session()->flash('status', 'Site tour created.');
+        $routes = $this->site->patrolRoutes;
+        if ($routes->count() === 1) {
+            $this->tagForm['patrol_route_id'] = $routes->first()->id;
         }
 
-        $this->resetTourForm();
-        $this->reloadSite();
+        $this->checkpointFormOpen = true;
     }
 
-    public function editTour(int $id): void
+    public function closeCheckpointForm(): void
     {
-        $this->authorize('update', $this->site);
-        $route = PatrolRoute::query()->where('site_id', $this->site->id)->findOrFail($id);
-        $this->editingTourId = $route->id;
-        $this->tourForm = $route->only(['name', 'description', 'expected_duration_minutes', 'status']);
-    }
-
-    public function deleteTour(int $id): void
-    {
-        $this->authorize('update', $this->site);
-        PatrolRoute::query()->where('site_id', $this->site->id)->whereKey($id)->delete();
-        $this->reloadSite();
+        $this->resetTagForm();
+        $this->resetValidation('tagForm.*');
     }
 
     public function addTourTag(): void
     {
         $this->authorize('update', $this->site);
+        $codeRule = Rule::unique('patrol_checkpoints', 'code');
+        if ($this->editingTourTagId !== null) {
+            $codeRule->ignore($this->editingTourTagId);
+        }
+
         $data = $this->validate([
-            'tagForm.patrol_route_id' => 'required|exists:patrol_routes,id',
+            'tagForm.patrol_route_id' => ['required', 'integer', Rule::exists('patrol_routes', 'id')
+                ->where('site_id', $this->site->id)->where('tenant_id', $this->site->tenant_id)],
             'tagForm.name' => 'required|string|max:255',
-            'tagForm.code' => 'required|string|max:80',
+            'tagForm.code' => ['required', 'string', 'max:80', $codeRule],
             'tagForm.sequence' => 'integer|min:1',
             'tagForm.instructions' => 'nullable|string|max:1000',
-            'tagForm.latitude' => 'nullable|numeric',
-            'tagForm.longitude' => 'nullable|numeric',
+            'tagForm.latitude' => 'nullable|numeric|between:-90,90',
+            'tagForm.longitude' => 'nullable|numeric|between:-180,180',
         ])['tagForm'];
 
         $data['latitude'] = $data['latitude'] !== '' ? $data['latitude'] : null;
@@ -487,13 +560,13 @@ class SiteProfile extends Component
                 ->whereHas('route', fn ($q) => $q->where('site_id', $this->site->id))
                 ->findOrFail($this->editingTourTagId)
                 ->update($data);
-            session()->flash('status', 'Tour tag updated.');
+            session()->flash('status', 'Checkpoint updated.');
         } else {
             PatrolCheckpoint::create($data + [
                 'tenant_id' => TenantContext::id(),
                 'status' => 'active',
             ]);
-            session()->flash('status', 'Tour tag added.');
+            session()->flash('status', 'Checkpoint added.');
         }
 
         $this->resetTagForm();
@@ -540,6 +613,8 @@ class SiteProfile extends Component
             ->whereHas('route', fn ($q) => $q->where('site_id', $this->site->id))
             ->findOrFail($id);
 
+        $this->closeCheckpointForm();
+        $this->checkpointFormOpen = true;
         $this->editingTourTagId = $tag->id;
         $this->tagForm = [
             'patrol_route_id' => $tag->patrol_route_id,
@@ -552,15 +627,136 @@ class SiteProfile extends Component
         ];
     }
 
+    public function openCheckpointImport(): void
+    {
+        $this->authorize('update', $this->site);
+        $this->closeCheckpointImport();
+
+        $routes = $this->site->patrolRoutes;
+        if ($routes->count() === 1) {
+            $this->checkpointImportRouteId = (string) $routes->first()->id;
+        }
+
+        $this->checkpointImportOpen = true;
+    }
+
+    public function closeCheckpointImport(): void
+    {
+        $this->reset('checkpointImportOpen', 'checkpointImportFile', 'checkpointImportRouteId');
+        $this->resetValidation(['checkpointImportFile', 'checkpointImportRouteId']);
+    }
+
+    public function importCheckpoints(): void
+    {
+        $this->authorize('update', $this->site);
+        $this->validate([
+            'checkpointImportFile' => ['required', 'file', 'extensions:csv', 'max:1024'],
+            'checkpointImportRouteId' => ['required', 'integer'],
+        ], attributes: [
+            'checkpointImportFile' => 'CSV file',
+            'checkpointImportRouteId' => 'patrol route',
+        ]);
+
+        $rows = $this->readCheckpointCsv();
+        try {
+            DB::transaction(function () use ($rows): void {
+                $route = $this->site->patrolRoutes()->where('tenant_id', $this->site->tenant_id)
+                    ->lockForUpdate()->find($this->checkpointImportRouteId);
+                if ($route === null) {
+                    throw ValidationException::withMessages(['checkpointImportRouteId' => 'Choose a patrol route for this site.']);
+                }
+
+                $sequence = (int) $route->checkpoints()->max('sequence');
+                foreach ($rows as $row) {
+                    $sequence = $row['sequence'] === null ? $sequence + 1 : max($sequence, (int) $row['sequence']);
+                    $route->checkpoints()->create(array_replace($row, [
+                        'tenant_id' => $this->site->tenant_id,
+                        'sequence' => $row['sequence'] ?? $sequence,
+                        'status' => 'active',
+                    ]));
+                }
+            });
+        } catch (UniqueConstraintViolationException) {
+            throw ValidationException::withMessages(['checkpointImportFile' => 'A checkpoint code is already in use. Check the file for duplicate or existing codes.']);
+        }
+
+        $this->closeCheckpointImport();
+        $imported = count($rows);
+        session()->flash('status', "Imported {$imported} ".Str::plural('checkpoint', $imported).'.');
+    }
+
+    private function readCheckpointCsv(): array
+    {
+        $stream = $this->checkpointImportFile->readStream();
+        if ($stream === false || $stream === null) {
+            throw ValidationException::withMessages(['checkpointImportFile' => 'The CSV file could not be read.']);
+        }
+
+        try {
+            $columns = fgetcsv($stream, escape: '');
+            $columns = array_map(fn (?string $value): string => strtolower(trim($value ?? '')), $columns ?: []);
+            if ($columns !== []) {
+                $columns[0] = ltrim($columns[0], "\xEF\xBB\xBF");
+            }
+            $optional = ['sequence', 'latitude', 'longitude', 'instructions'];
+
+            if (array_diff(['name', 'code'], $columns) || array_diff($columns, ['name', 'code', ...$optional])
+                || count($columns) !== count(array_unique($columns))) {
+                throw ValidationException::withMessages(['checkpointImportFile' => 'Use name and code headers. Optional headers are sequence, latitude, longitude, and instructions.']);
+            }
+
+            $rows = [];
+            $line = 1;
+            while (($values = fgetcsv($stream, escape: '')) !== false) {
+                $line++;
+                if ($values === [null]) {
+                    continue;
+                }
+                if (count($values) !== count($columns) || count($rows) >= 500) {
+                    throw ValidationException::withMessages(['checkpointImportFile' => "Invalid CSV record {$line}. Check the column count and limit the file to 500 checkpoints."]);
+                }
+
+                $row = array_combine($columns, array_map(fn (?string $value): ?string => filled(trim($value ?? '')) ? trim($value) : null, $values))
+                    + array_fill_keys($optional, null);
+                $validator = Validator::make($row, [
+                    'name' => 'required|string|max:255',
+                    'code' => 'required|string|max:80',
+                    'sequence' => 'nullable|integer|min:1|max:2147483647',
+                    'latitude' => 'nullable|numeric|between:-90,90',
+                    'longitude' => 'nullable|numeric|between:-180,180',
+                    'instructions' => 'nullable|string|max:1000',
+                ]);
+
+                if ($validator->fails()) {
+                    throw ValidationException::withMessages(['checkpointImportFile' => "CSV record {$line}. ".$validator->errors()->first()]);
+                }
+                $rows[] = $validator->validated();
+            }
+
+            if ($rows === []) {
+                throw ValidationException::withMessages(['checkpointImportFile' => 'Add at least one checkpoint to the CSV.']);
+            }
+
+            return $rows;
+        } finally {
+            fclose($stream);
+        }
+    }
+
     public function deleteTourTag(int $id): void
     {
         $this->authorize('update', $this->site);
-        PatrolCheckpoint::query()
-            ->where('tenant_id', TenantContext::id())
-            ->whereHas('route', fn ($q) => $q->where('site_id', $this->site->id))
-            ->whereKey($id)
-            ->delete();
-        $this->reloadSite();
+        $checkpoint = PatrolCheckpoint::forTenant($this->site->tenant_id)
+            ->whereHas('route', fn ($query) => $query->where('site_id', $this->site->id))
+            ->findOrFail($id);
+
+        $checkpoint->delete();
+
+        if ($this->editingTourTagId === $id) {
+            $this->closeCheckpointForm();
+        }
+
+        session()->flash('status', 'Checkpoint deleted.');
     }
 
     public function addTask(): void
@@ -584,13 +780,14 @@ class SiteProfile extends Component
             session()->flash('status', 'Task added.');
         }
 
-        $this->resetTaskForm();
+        $this->resetRecordEditor('task');
     }
 
     public function editTask(int $id): void
     {
         $this->authorize('update', $this->site);
         $task = CheckpointTask::query()->where('tenant_id', TenantContext::id())->findOrFail($id);
+        $this->openRecordEditor('task');
         $this->editingTaskId = $task->id;
         $this->taskForm = $task->only(['patrol_checkpoint_id', 'title', 'response_type', 'is_required']);
     }
@@ -623,7 +820,7 @@ class SiteProfile extends Component
             session()->flash('status', 'Checklist item added.');
         }
 
-        $this->resetChecklistForm();
+        $this->resetRecordEditor('checklist');
         $this->reloadSite();
     }
 
@@ -631,6 +828,7 @@ class SiteProfile extends Component
     {
         $this->authorize('update', $this->site);
         $item = SiteSlaRequirement::query()->where('site_id', $this->site->id)->findOrFail($id);
+        $this->openRecordEditor('checklist');
         $this->editingChecklistId = $item->id;
         $this->checklistForm = $item->only(['metric', 'target_value', 'frequency', 'grace_minutes']);
     }
@@ -657,7 +855,7 @@ class SiteProfile extends Component
             'site_post_id' => filled($data['site_post_id'] ?? null) ? $data['site_post_id'] : null,
         ]);
 
-        $this->reportAssignForm = ['report_template_id' => '', 'site_post_id' => ''];
+        $this->resetRecordEditor('report-template');
         $this->reloadSite();
         session()->flash('status', 'Report template assigned.');
     }
@@ -697,7 +895,7 @@ class SiteProfile extends Component
             'is_active' => (bool) $data['is_active'],
         ]);
 
-        $this->reportForm = ['report_type' => 'daily_activity', 'frequency' => 'weekly', 'recipients' => '', 'is_active' => true];
+        $this->resetRecordEditor('report-schedule');
         $this->reloadSite();
         session()->flash('status', 'Email report schedule added.');
     }
@@ -758,7 +956,6 @@ class SiteProfile extends Component
             ->get();
 
         $peopleBadge = $this->site->emergencyContacts->count() + $this->site->notes->count();
-        $patrolBadge = $this->site->patrolRoutes->count() + $checkpoints->count();
         $reportsBadge = $this->site->reportAssignments->count() + $this->site->reportSchedules->count();
 
         $profileTabs = [
@@ -767,7 +964,9 @@ class SiteProfile extends Component
             'contacts' => ['label' => 'Contacts', 'hint' => 'Emergency contacts and notes', 'group' => 'People', 'badge' => $this->badge($peopleBadge)],
             'post_orders' => ['label' => 'Post Orders', 'hint' => 'Posts and orders', 'group' => 'Operations', 'badge' => $this->badge($this->site->postOrders->count())],
             'tasks' => ['label' => 'Tasks', 'hint' => 'Checkpoint tasks', 'group' => 'Operations', 'badge' => $this->badge($tasks->count())],
-            'tours' => ['label' => 'Patrol', 'hint' => 'Routes, tags, geofence', 'group' => 'Patrol', 'badge' => $this->badge($patrolBadge), 'icon' => 'patrols'],
+            'checkpoints' => ['label' => 'Checkpoints', 'hint' => 'Tags, reader mappings, import, and cleanup', 'group' => 'Patrol', 'badge' => $this->badge($checkpoints->count()), 'icon' => 'patrols'],
+            'tours' => ['label' => 'Geofence', 'hint' => 'Site coordinates and clock-in radius', 'group' => 'Patrol'],
+            'tour-plans' => ['label' => 'Tour plans', 'hint' => 'Checkpoints, schedules, and rest days', 'group' => 'Patrol'],
             'kpis' => ['label' => 'SLA & Checklists', 'hint' => 'Compliance targets', 'group' => 'Compliance', 'badge' => $this->badge($this->site->slaRequirements->count())],
             'files' => ['label' => 'Files', 'hint' => 'Documents', 'group' => 'Compliance', 'badge' => $this->badge($this->site->documents->count())],
             'reports' => ['label' => 'Reports', 'hint' => 'Templates and email schedules', 'group' => 'Compliance', 'badge' => $this->badge($reportsBadge)],
@@ -775,8 +974,11 @@ class SiteProfile extends Component
 
         return view('livewire.sites.site-profile', [
             'profileTabs' => $profileTabs,
-            'patrolReaders' => $this->activeTab === 'tours' ? app(JwmReaderSetup::class)->readers($tenantId) : collect(),
-            'readerMappings' => $this->activeTab === 'tours'
+            'checkpointReaders' => $this->activeTab === 'checkpoints' && $checkpoints->isNotEmpty() && auth()->user()->can('update', $this->site)
+                ? app(JwmReaderSetup::class)->readers($tenantId)
+                    ->filter(fn (\stdClass $reader): bool => $reader->site_id === null || (int) $reader->site_id === $this->site->id)
+                : collect(),
+            'readerMappings' => $this->activeTab === 'checkpoints'
                 ? DB::table('jwm_checkpoint_mappings as mapping')
                     ->join('jwm_devices as device', 'device.id', '=', 'mapping.jwm_device_id')
                     ->where('mapping.tenant_id', $tenantId)->where('device.tenant_id', $tenantId)
@@ -786,6 +988,7 @@ class SiteProfile extends Component
             'stats' => $stats,
             'mapMarkers' => $markers,
             'mapCenter' => $mapCenter,
+            'checkpointMapMarkers' => $this->activeTab === 'tours' ? $overview->checkpointMarkers($checkpoints) : [],
             'upcomingShifts' => $upcomingShifts,
             'checkpoints' => $checkpoints,
             'tasks' => $tasks,
@@ -811,7 +1014,6 @@ class SiteProfile extends Component
             'posts' => fn ($q) => $q->orderBy('name'),
             'postOrders' => fn ($q) => $q->latest(),
             'patrolRoutes' => fn ($q) => $q->orderBy('name'),
-            'patrolRoutes.checkpoints',
             'emergencyContacts' => fn ($q) => $q->orderBy('priority'),
             'documents' => fn ($q) => $q->latest(),
             'notes' => fn ($q) => $q->latest(),
@@ -844,55 +1046,14 @@ class SiteProfile extends Component
         $this->settingsForm = $this->site->resolvedSettings();
     }
 
-    private function resetContactForm(): void
-    {
-        $this->editingContactId = null;
-        $this->contactForm = ['name' => '', 'role' => '', 'phone' => '', 'email' => '', 'priority' => 1];
-    }
-
-    private function resetNoteForm(): void
-    {
-        $this->editingNoteId = null;
-        $this->noteForm = ['body' => '', 'is_internal' => true];
-    }
-
-    private function resetPostForm(): void
-    {
-        $this->editingPostId = null;
-        $this->postForm = ['name' => '', 'description' => '', 'required_guards' => 1, 'status' => 'active'];
-    }
-
-    private function resetPostOrderForm(): void
-    {
-        $this->editingPostOrderId = null;
-        $this->postOrderForm = ['site_post_id' => '', 'title' => '', 'instructions' => '', 'is_active' => true];
-    }
-
-    private function resetTourForm(): void
-    {
-        $this->editingTourId = null;
-        $this->tourForm = ['name' => '', 'description' => '', 'expected_duration_minutes' => 30, 'status' => 'active'];
-    }
-
     private function resetTagForm(): void
     {
+        $this->checkpointFormOpen = false;
         $this->editingTourTagId = null;
         $this->tagForm = [
             'patrol_route_id' => '', 'name' => '', 'code' => '', 'sequence' => 1,
             'instructions' => '', 'latitude' => '', 'longitude' => '',
         ];
-    }
-
-    private function resetTaskForm(): void
-    {
-        $this->editingTaskId = null;
-        $this->taskForm = ['patrol_checkpoint_id' => '', 'title' => '', 'response_type' => 'yes_no', 'is_required' => true];
-    }
-
-    private function resetChecklistForm(): void
-    {
-        $this->editingChecklistId = null;
-        $this->checklistForm = ['metric' => '', 'target_value' => '', 'frequency' => 'daily', 'grace_minutes' => 0];
     }
 
     private function badge(int $count): ?string

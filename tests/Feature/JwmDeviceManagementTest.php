@@ -10,8 +10,11 @@ use App\Models\PatrolSession;
 use App\Models\Shift;
 use App\Models\ShiftAssignment;
 use App\Models\Site;
+use App\Models\SosAlert;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Services\DispatchService;
+use App\Services\JwmReaderSetup;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -117,6 +120,81 @@ class JwmDeviceManagementTest extends TestCase
             'patrol_session_id' => $session->id, 'scanned_at' => $time->toDateTimeString(),
             'latitude' => 5.575558, 'longitude' => -0.235003,
         ]);
+        DB::table('jwm_devices')->where('id', $reader->id)->update(['site_id' => $site->id]);
+        DB::table('jwm_device_assignments')->where('jwm_device_id', $reader->id)->delete();
+
+        $sharedPosition = array_replace($position, ['event_id' => str_repeat('e', 64)]);
+        $this->postJson($url, $sharedPosition)->assertCreated();
+        $this->postJson($url, array_replace($noFix, ['event_id' => str_repeat('1', 64)]))->assertCreated();
+        $this->assertDatabaseHas('sos_alerts', [
+            'guard_id' => $guard->id, 'site_id' => $site->id, 'latitude' => null, 'longitude' => null,
+        ]);
+
+        $otherGuard = Guard::create([
+            'tenant_id' => $tenant->id, 'employee_number' => 'ZG-02',
+            'first_name' => 'Second', 'last_name' => 'Guard', 'status' => 'active',
+        ]);
+        $otherReader = DB::table('jwm_devices')->insertGetId([
+            'tenant_id' => $tenant->id, 'name' => 'Identity setup reader', 'reader_number' => '25020568',
+        ]);
+        app(JwmReaderSetup::class)->mapGuard($otherGuard, $otherReader, '0000000002');
+        $otherPosition = array_replace($position, ['event_id' => str_repeat('f', 64), 'guard_external_id' => '0000000002']);
+        $this->postJson($url, $otherPosition)->assertUnprocessable();
+
+        $otherAssignment = $assignment->replicate();
+        $otherAssignment->guard_id = $otherGuard->id;
+        $otherAssignment->save();
+
+        $this->postJson($url, $otherPosition)->assertCreated();
+        $this->assertDatabaseHas('jwm_device_events', ['event_id' => $otherPosition['event_id'], 'guard_id' => $otherGuard->id]);
+        $unidentifiedSos = array_replace($noFix, ['event_id' => str_repeat('0', 64)]);
+        $this->postJson($url, $unidentifiedSos)->assertCreated();
+        $this->postJson($url, $unidentifiedSos)->assertOk();
+        $this->assertDatabaseCount('sos_alerts', 4);
+        $this->assertDatabaseHas('sos_alerts', [
+            'guard_id' => null, 'site_id' => $site->id, 'status' => 'open',
+        ]);
+        $alert = SosAlert::whereNull('guard_id')->sole();
+        $dispatch = app(DispatchService::class)->createFromSos($alert, $user->id);
+        $this->assertSame($site->id, $dispatch->site_id);
+        $this->assertSame('Unidentified guard', $dispatch->caller_name);
+
+        $otherSite = Site::create([
+            'tenant_id' => $tenant->id, 'client_account_id' => $client->id, 'name' => 'New site', 'status' => 'active',
+        ]);
+        $this->travelTo($time->copy()->addMinute());
+        app(JwmReaderSetup::class)->updatePlacement($tenant->id, $reader->id, [
+            'name' => $reader->name, 'client_account_id' => $client->id, 'site_id' => $otherSite->id,
+        ]);
+
+        $nextSession = $session->replicate();
+        $nextSession->fill(['status' => 'in_progress', 'started_at' => $time->copy()->subSeconds(5)])->save();
+        $this->postJson($url, array_replace($event, ['event_id' => str_repeat('2', 64)]))->assertCreated();
+        $this->assertDatabaseHas('checkpoint_scans', [
+            'patrol_session_id' => $nextSession->id, 'patrol_checkpoint_id' => $checkpoint->id,
+        ]);
+        $this->postJson($url, array_replace($position, [
+            'event_id' => str_repeat('3', 64), 'occurred_at' => now()->format('Y-m-d\\TH:i:s\\Z'),
+        ]))->assertUnprocessable();
+
+        app(JwmReaderSetup::class)->updatePlacement($tenant->id, $reader->id, [
+            'name' => $reader->name, 'client_account_id' => null, 'site_id' => null,
+        ]);
+        $portableSos = array_replace($noFix, [
+            'event_id' => str_repeat('4', 64), 'occurred_at' => now()->format('Y-m-d\\TH:i:s\\Z'),
+        ]);
+        $this->postJson($url, $portableSos)->assertCreated();
+        $this->postJson($url, $portableSos)->assertOk();
+        $this->postJson($url, array_replace($portableSos, [
+            'event_id' => str_repeat('5', 64), 'guard_external_id' => '0000000001',
+        ]))->assertCreated();
+        $this->assertDatabaseCount('sos_alerts', 6);
+        $portableAlert = SosAlert::whereNull('guard_id')->whereNull('site_id')->oldest('id')->firstOrFail();
+        $this->assertStringContainsString($reader->reader_number, $portableAlert->message);
+        $this->assertDatabaseHas('operational_alerts', [
+            'event_type' => 'sos.raised', 'source_reference' => (string) $portableAlert->id, 'severity' => 'critical',
+        ]);
+
     }
 
     public function test_legacy_patrol_reader_token_cannot_use_other_apis(): void

@@ -37,6 +37,7 @@ class NotificationBell extends Component
     public function render(): View
     {
         $user = Auth::user();
+        $canViewSos = $user && NotificationDispatcher::canAccessDispatchChannel($user);
 
         $critical = $user && NotificationDispatcher::canOperateAlarms($user)
             ? app(NotificationDispatcher::class)->alarmsFor($user)->where('severity', 'critical')
@@ -51,13 +52,17 @@ class NotificationBell extends Component
             $noticeUrl = route('notifications.index', absolute: false);
         }
 
-        $openSos = $user && NotificationDispatcher::canAccessDispatchChannel($user)
+        $openSos = $canViewSos
             ? SosAlert::forTenant($user->tenant_id)->where('status', 'open')
-                ->with('assignedGuard')->latest('id')->limit(10)->get()
+                ->with(['assignedGuard', 'site'])->latest('id')->limit(10)->get()
             : collect();
+
+        $unread = $user?->unreadNotifications()
+            ->when(NotificationDispatcher::alarmsEnabled(), fn ($query) => $query->whereNull('archived_at'));
 
         return view('livewire.notifications.notification-bell', [
             'openSos' => $openSos,
+            'canViewSos' => $canViewSos,
             'notifications' => $notifications,
             'routineNotice' => $notice ? [
                 'id' => $notice->id,
@@ -68,7 +73,9 @@ class NotificationBell extends Component
             'canOperateAlarms' => $critical !== null,
             'criticalCount' => $critical?->count() ?? 0,
             'alarms' => $critical?->orderByDesc('priority')->oldest()->orderBy('id')->limit(5)->get() ?? collect(),
-            'unreadCount' => $user?->unreadNotifications()->when(NotificationDispatcher::alarmsEnabled(), fn ($query) => $query->whereNull('archived_at'))->count() ?? 0,
+            'unreadCount' => $unread?->count() ?? 0,
+            'unreadSosCount' => $unread?->where(fn ($query) => $query
+                ->where('data->event_type', 'sos.raised')->orWhere('data->type', 'sos'))->count() ?? 0,
         ]);
     }
 }

@@ -2,23 +2,27 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\ShiftAssignmentStatus;
 use App\Exceptions\PatrolException;
 use App\Http\Controllers\Controller;
 use App\Models\Guard;
 use App\Models\GuardLocation;
 use App\Models\PatrolCheckpoint;
 use App\Models\PatrolSession;
+use App\Models\ShiftAssignment;
 use App\Services\DispatchService;
+use App\Services\JwmReaderSetup;
 use App\Services\PatrolService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\PersonalAccessToken;
+use stdClass;
 
 class JwmDeviceEventController extends Controller
 {
-    public function __invoke(Request $request, int $device, PatrolService $patrol, DispatchService $dispatch): JsonResponse
+    public function __invoke(Request $request, int $device, PatrolService $patrol, DispatchService $dispatch, JwmReaderSetup $readers): JsonResponse
     {
         $user = $request->user();
         $token = $user?->currentAccessToken();
@@ -37,7 +41,7 @@ class JwmDeviceEventController extends Controller
         ]);
 
         try {
-            return DB::transaction(function () use ($event, $device, $token, $user, $patrol, $dispatch): JsonResponse {
+            return DB::transaction(function () use ($event, $device, $token, $user, $patrol, $dispatch, $readers): JsonResponse {
                 $reader = DB::table('jwm_devices')
                     ->where('tenant_id', $user->tenant_id)
                     ->where('bridge_token_id', $token->id)
@@ -58,31 +62,9 @@ class JwmDeviceEventController extends Controller
                 }
 
                 $occurredAt = Carbon::createFromFormat('Y-m-d\TH:i:s\Z', $event['occurred_at'], 'UTC');
-                $guardId = DB::table('jwm_guard_mappings')
-                    ->join('guards', 'guards.id', '=', 'jwm_guard_mappings.guard_id')
-                    ->where('jwm_guard_mappings.tenant_id', $reader->tenant_id)
-                    ->where('guards.tenant_id', $reader->tenant_id)
-                    ->where('jwm_device_id', $device)
-                    ->where('external_id_hash', hash('sha256', $event['guard_external_id']))
-                    ->value('guards.id');
-
-                $assignments = DB::table('jwm_device_assignments')
-                    ->where('jwm_device_id', $device)
-                    ->where('tenant_id', $reader->tenant_id)
-                    ->where('starts_at', '<=', $occurredAt)
-                    ->where('ends_at', '>', $occurredAt)
-                    ->limit(2)->pluck('guard_id');
-
                 $type = $event['type'] ?? 'checkpoint';
-                if ($type === 'sos' && preg_match('/\A0+\z/', $event['guard_external_id'])) {
-                    $guardId = $assignments->count() === 1
-                        ? Guard::forTenant($reader->tenant_id)->whereKey($assignments->first())->value('id')
-                        : null;
-                }
-
-                abort_unless($guardId, 422, 'The guard or checkpoint tag is unmapped.');
-                abort_unless($assignments->count() === 1 && (int) $assignments->first() === (int) $guardId,
-                    422, 'No unique device assignment matches the guard at the scan time.');
+                $siteId = $readers->siteAt($reader, $occurredAt);
+                $guardId = $this->resolveGuard($reader, $siteId, $event['guard_external_id'], $type, $occurredAt);
 
                 $latitude = $event['latitude'] ?? null;
                 $longitude = $event['longitude'] ?? null;
@@ -97,7 +79,10 @@ class JwmDeviceEventController extends Controller
                         ->where('external_id_hash', hash('sha256', $event['checkpoint_external_id']))
                         ->value('patrol_checkpoint_id');
 
-                    $checkpoint = PatrolCheckpoint::forTenant($reader->tenant_id)->find($checkpointId);
+                    $checkpoint = PatrolCheckpoint::forTenant($reader->tenant_id)
+                        ->when($siteId !== null, fn ($query) => $query
+                            ->whereHas('route', fn ($route) => $route->where('site_id', $siteId)))
+                        ->find($checkpointId);
                     abort_unless($checkpoint, 422, 'The guard or checkpoint tag is unmapped.');
 
                     $sessions = PatrolSession::forTenant($reader->tenant_id)
@@ -117,7 +102,7 @@ class JwmDeviceEventController extends Controller
                     ], $occurredAt);
                 }
 
-                if ($latitude !== null && $longitude !== null) {
+                if ($guardId !== null && $latitude !== null && $longitude !== null) {
                     $location = GuardLocation::create([
                         'tenant_id' => $reader->tenant_id, 'guard_id' => $guardId,
                         'latitude' => $latitude, 'longitude' => $longitude,
@@ -126,11 +111,16 @@ class JwmDeviceEventController extends Controller
                 }
 
                 if ($type === 'sos') {
-                    $guard = Guard::forTenant($reader->tenant_id)->findOrFail($guardId);
-                    $dispatch->raiseGuardSos($guard, [
+                    $details = [
+                        'site_id' => $siteId,
                         'latitude' => $latitude, 'longitude' => $longitude,
                         'occurred_at' => $occurredAt, 'message' => 'Patrol reader SOS',
-                    ]);
+                    ];
+                    if ($guardId === null) {
+                        $dispatch->raiseUnidentifiedReaderSos($reader->tenant_id, $reader->reader_number, $details);
+                    } else {
+                        $dispatch->raiseGuardSos(Guard::forTenant($reader->tenant_id)->findOrFail($guardId), $details);
+                    }
                 }
 
                 DB::table('jwm_device_events')->insert([
@@ -154,5 +144,60 @@ class JwmDeviceEventController extends Controller
         } catch (PatrolException $exception) {
             abort(422, $exception->getMessage());
         }
+    }
+
+    private function resolveGuard(stdClass $reader, ?int $siteId, string $externalId, string $type, Carbon $occurredAt): ?int
+    {
+        $unknownSos = $type === 'sos' && preg_match('/\A0+\z/', $externalId);
+        $mappedGuards = DB::table('jwm_guard_mappings')
+            ->join('guards', 'guards.id', '=', 'jwm_guard_mappings.guard_id')
+            ->where('jwm_guard_mappings.tenant_id', $reader->tenant_id)
+            ->where('guards.tenant_id', $reader->tenant_id)
+            ->when($siteId === null, fn ($query) => $query->where('jwm_device_id', $reader->id))
+            ->where('external_id_hash', hash('sha256', $externalId))
+            ->distinct()->limit(2)->pluck('guards.id');
+
+        if ($siteId !== null) {
+            if ($type === 'sos' && ! $unknownSos && $mappedGuards->count() !== 1) {
+                return null;
+            }
+
+            abort_unless($unknownSos || $mappedGuards->count() === 1, 422, 'The guard ID is unmapped or ambiguous.');
+            $guards = ShiftAssignment::forTenant($reader->tenant_id)
+                ->whereNotIn('status', [ShiftAssignmentStatus::CANCELLED->value, ShiftAssignmentStatus::NO_SHOW->value])
+                ->whereHas('shift', fn ($shift) => $shift->where('tenant_id', $reader->tenant_id)
+                    ->where('site_id', $siteId)->where('status', '!=', 'cancelled')
+                    ->where('starts_at', '<=', $occurredAt)->where('ends_at', '>', $occurredAt))
+                ->whereHas('assignedGuard', fn ($guard) => $guard->where('tenant_id', $reader->tenant_id))
+                ->when(! $unknownSos, fn ($query) => $query->where('guard_id', $mappedGuards->first()))
+                ->distinct()->limit(2)->pluck('guard_id');
+
+            if ($type === 'sos' && $guards->count() !== 1) {
+                return null;
+            }
+
+            abort_unless($guards->count() === 1, 422, 'No unique guard on shift at this site matches the reading.');
+
+            return (int) $guards->first();
+        }
+
+        $assignments = DB::table('jwm_device_assignments')
+            ->where('jwm_device_id', $reader->id)
+            ->where('tenant_id', $reader->tenant_id)
+            ->where('starts_at', '<=', $occurredAt)
+            ->where('ends_at', '>', $occurredAt)
+            ->limit(2)->pluck('guard_id');
+        $guardId = $unknownSos
+            ? ($assignments->count() === 1 ? Guard::forTenant($reader->tenant_id)->whereKey($assignments->first())->value('id') : null)
+            : $mappedGuards->first();
+        $matchesAssignment = $guardId && $assignments->count() === 1 && (int) $assignments->first() === (int) $guardId;
+        if ($type === 'sos' && ! $matchesAssignment) {
+            return null;
+        }
+
+        abort_unless($guardId, 422, 'The guard or checkpoint tag is unmapped.');
+        abort_unless($matchesAssignment, 422, 'No unique device assignment matches the guard at the scan time.');
+
+        return (int) $guardId;
     }
 }

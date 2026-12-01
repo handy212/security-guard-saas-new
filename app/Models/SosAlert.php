@@ -22,6 +22,11 @@ class SosAlert extends Model
         return $this->belongsTo(Guard::class, 'guard_id');
     }
 
+    public function guardLabel(): string
+    {
+        return $this->assignedGuard?->full_name ?? ($this->guard_id === null ? 'Unidentified guard' : 'Guard #'.$this->guard_id);
+    }
+
     public function site(): BelongsTo
     {
         return $this->belongsTo(Site::class);

@@ -9,7 +9,7 @@
     };
 @endphp
 
-<div class="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+<div class="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="{{ $title }}">
     <div
         class="absolute inset-0 bg-zinc-950/40 backdrop-blur-[2px]"
         wire:click="{{ $closeMethod }}"

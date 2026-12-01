@@ -98,7 +98,7 @@
                         </div>
                         <div class="flex shrink-0 items-center gap-2">
                             @if ($route->site)
-                                <a class="table-action" href="{{ route('sites.show', ['site' => $route->site, 'tab' => 'tours']) }}">Site tours</a>
+                                <a class="table-action" href="{{ route('sites.show', ['site' => $route->site, 'tab' => 'checkpoints']) }}">Site checkpoints</a>
                             @endif
                             <button type="button" wire:click="openCheckpointForm({{ $route->id }})" class="table-action">Add checkpoint</button>
                             <button type="button" wire:click="editRoute({{ $route->id }})" class="table-action">Edit</button>
@@ -119,7 +119,7 @@
                                 <p class="text-center text-xs text-zinc-500 dark:text-zinc-400">
                                     No checkpoints yet —
                                     @if ($route->site)
-                                <a class="table-action" href="{{ route('sites.show', ['site' => $route->site, 'tab' => 'tours']) }}">Site tours</a>
+                                <a class="table-action" href="{{ route('sites.show', ['site' => $route->site, 'tab' => 'checkpoints']) }}">Site checkpoints</a>
                             @endif
                             <button type="button" wire:click="openCheckpointForm({{ $route->id }})" class="table-action">add one</button>
                                 </p>
@@ -271,10 +271,10 @@
                             <option value="{{ $guard->id }}">{{ $guard->full_name }}</option>
                         @endforeach
                     </x-select>
-                    @if ($patrolReaders->isNotEmpty())
-                        <x-select wire:model="assignForm.reader_id" label="Patrol reader" class="sm:col-span-2">
+                    @if ($portableReaders->isNotEmpty())
+                        <x-select wire:model="assignForm.reader_id" label="Portable patrol reader" class="sm:col-span-2">
                             <option value="">None</option>
-                            @foreach ($patrolReaders as $reader)
+                            @foreach ($portableReaders as $reader)
                                 <option value="{{ $reader->id }}">{{ $reader->name }} · {{ $reader->reader_number }}</option>
                             @endforeach
                         </x-select>

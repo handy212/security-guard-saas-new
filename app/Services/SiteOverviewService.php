@@ -5,11 +5,13 @@ namespace App\Services;
 use App\Enums\ShiftAssignmentStatus;
 use App\Models\AttendanceLog;
 use App\Models\Incident;
+use App\Models\PatrolCheckpoint;
 use App\Models\PatrolSession;
 use App\Models\Shift;
 use App\Models\ShiftAssignment;
 use App\Models\Site;
 use App\Models\TaskSubmission;
+use Illuminate\Support\Collection;
 
 class SiteOverviewService
 {
@@ -74,19 +76,46 @@ class SiteOverviewService
     }
 
     /**
-     * @return array<int, array{lat: float, lng: float, label: string}>
+     * @return list<array{lat: float, lng: float, label: string, meta: string, icon: string}>
      */
     public function mapMarkers(Site $site): array
     {
-        if (! $site->latitude || ! $site->longitude) {
+        if ($site->latitude === null || $site->longitude === null) {
             return [];
         }
 
         return [[
             'lat' => (float) $site->latitude,
             'lng' => (float) $site->longitude,
-            'label' => '<strong>'.e($site->name).'</strong><br>'.e($site->address ?: 'Site location'),
+            'label' => $site->name,
+            'meta' => $site->address ?: 'Site location',
+            'icon' => 'property',
         ]];
+    }
+
+    /**
+     * @param  iterable<PatrolCheckpoint>  $checkpoints
+     * @return list<array{lat: float, lng: float, label: string, meta: string, icon: string, sequence: int}>
+     */
+    public function checkpointMarkers(iterable $checkpoints): array
+    {
+        $markers = [];
+        foreach ($checkpoints as $checkpoint) {
+            if ($checkpoint->latitude === null || $checkpoint->longitude === null) {
+                continue;
+            }
+
+            $markers[] = [
+                'lat' => (float) $checkpoint->latitude,
+                'lng' => (float) $checkpoint->longitude,
+                'label' => $checkpoint->name,
+                'meta' => 'Checkpoint '.$checkpoint->sequence.' · '.$checkpoint->route->name,
+                'icon' => 'checkpoint',
+                'sequence' => (int) $checkpoint->sequence,
+            ];
+        }
+
+        return $markers;
     }
 
     /**
@@ -94,7 +123,7 @@ class SiteOverviewService
      */
     public function mapCenter(Site $site): array
     {
-        if ($site->latitude && $site->longitude) {
+        if ($site->latitude !== null && $site->longitude !== null) {
             return [
                 'lat' => (float) $site->latitude,
                 'lng' => (float) $site->longitude,
@@ -106,7 +135,7 @@ class SiteOverviewService
     }
 
     /**
-     * @return \Illuminate\Support\Collection<int, Shift>
+     * @return Collection<int, Shift>
      */
     public function upcomingShifts(Site $site, int $tenantId, int $limit = 10)
     {

@@ -1,14 +1,16 @@
-<div class="relative" data-sos-audio-url="{{ asset('audio/sos-alert.wav') }}" data-routine-notice="{{ json_encode($routineNotice) }}" data-critical-count="{{ $criticalCount }}" data-alarm-ids="{{ $alarms->where('event_type', '!=', 'sos.raised')->pluck('id')->concat($openSos->map(fn ($alert) => 'sos-'.$alert->id))->implode(',') }}" data-sos-alarm-ids="{{ $openSos->map(fn ($alert) => 'sos-'.$alert->id)->implode(',') }}" x-on:guardcore-test-alarm-audio.window="testAlarmAudio()" x-data="operationalAlarms(@entangle('open').live, @js(\App\Services\NotificationDispatcher::canAccessDispatchChannel(auth()->user()) ? auth()->user()->tenant_id : null), @js(auth()->id()))" @click.outside="open = false" @keydown.escape="open = false">
+<div class="relative" data-sos-audio-url="{{ asset('audio/SOS.mp3') }}" data-routine-notice="{{ json_encode($routineNotice) }}" data-critical-count="{{ $criticalCount }}" data-alarm-ids="{{ $alarms->where('event_type', '!=', 'sos.raised')->pluck('id')->concat($openSos->map(fn ($alert) => 'sos-'.$alert->id))->implode(',') }}" data-sos-alarm-ids="{{ $openSos->map(fn ($alert) => 'sos-'.$alert->id)->implode(',') }}" x-on:guardcore-test-alarm-audio.window="enableAudio()" x-data="operationalAlarms(@entangle('open').live, @js(\App\Services\NotificationDispatcher::canAccessDispatchChannel(auth()->user()) ? auth()->user()->tenant_id : null), @js(auth()->id()))" @click.outside="open = false" @keydown.escape="open = false">
     <button
         type="button"
         @click="open = !open"
         class="relative flex h-9 w-9 items-center justify-center rounded-lg text-zinc-600 transition hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-        aria-label="Notifications" :aria-expanded="open"
+        aria-label="{{ $unreadSosCount ? 'Notifications · '.$unreadSosCount.' unread SOS alerts' : 'Notifications' }}" :aria-expanded="open"
     >
         <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
         </svg>
-        @if ($unreadCount > 0)
+        @if ($unreadSosCount)
+            <span class="absolute -right-2 -top-1 rounded bg-red-700 px-1 text-[10px] font-bold text-white">SOS</span>
+        @elseif ($unreadCount > 0)
             <span class="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
                 {{ $unreadCount > 9 ? '9+' : $unreadCount }}
             </span>
@@ -35,6 +37,7 @@
             @forelse ($notifications as $notification)
                 @php
                     $data = $notification->data;
+                    $isSos = ($data['event_type'] ?? null) === 'sos.raised' || ($data['type'] ?? null) === 'sos';
                     $isUnread = $notification->read_at === null;
                 @endphp
                 <li wire:key="notif-{{ $notification->id }}" class="border-b border-zinc-50 last:border-0 dark:border-zinc-800">
@@ -44,7 +47,9 @@
                         class="block px-3 py-2.5 transition hover:bg-zinc-50 dark:hover:bg-zinc-800 {{ $isUnread ? 'bg-accent-50/50 dark:bg-accent-600/10' : '' }}"
                     >
                         <p class="text-sm font-medium text-zinc-900 dark:text-zinc-100">{{ $data['title'] ?? 'Notification' }}</p>
-                        @if (in_array($data['severity'] ?? 'info', ['warning', 'high'], true))
+                        @if ($isSos)
+                            <span class="text-xs font-bold uppercase text-red-700 dark:text-red-300">Critical SOS</span>
+                        @elseif (in_array($data['severity'] ?? 'info', ['warning', 'high'], true))
                             <span class="text-xs font-semibold uppercase text-amber-700 dark:text-amber-300">{{ $data['severity'] }}</span>
                         @endif
                         @if (! empty($data['body']))
@@ -60,7 +65,7 @@
         <label class="flex items-center gap-2 border-t border-zinc-200 px-3 py-2 text-xs dark:border-zinc-700">
             <input type="checkbox" x-model="routineToasts"> Show warning and high-priority toasts
         </label>
-        @if ($canOperateAlarms)
+        @if ($canViewSos)
             <div class="flex flex-wrap items-center gap-2 border-t border-zinc-200 px-3 py-2 text-xs dark:border-zinc-700">
                 <button type="button" class="underline" x-show="audioState !== 'Alarm audio ready'" @click="enableAudio()">Enable alarm audio</button>
                 <button type="button" class="underline" x-show="audioState === 'Alarm audio ready'" @click="previewAudio()">Preview alarm</button>
@@ -117,19 +122,21 @@
                 </div>
             </aside>
         </template>
-    @endif
-    @if (! $canOperateAlarms && $openSos->isNotEmpty())
+    @elseif ($openSos->isNotEmpty())
         <aside class="fixed inset-x-3 bottom-3 z-[70] rounded-xl border border-red-300 bg-red-800 p-4 text-white shadow-xl sm:left-auto sm:w-96"
-            aria-label="Guard SOS" wire:key="open-guard-sos-panel">
+            aria-label="SOS alerts" wire:key="open-guard-sos-panel">
             <p role="alert" class="font-bold">SOS · Immediate response needed</p>
-            <p class="mt-1 text-sm">{{ $openSos->first()->assignedGuard?->full_name ?? 'Guard #'.$openSos->first()->guard_id }}
-                @if ($openSos->count() > 1) · {{ $openSos->count() }} open alerts @endif
-            </p>
+            @foreach ($openSos as $alert)
+                <p class="mt-1 text-sm" wire:key="urgent-sos-{{ $alert->id }}">
+                    {{ $alert->guardLabel() }} · {{ $alert->site?->name ?? 'Site unconfirmed' }}
+                    @if ($alert->message) · {{ $alert->message }} @endif
+                </p>
+            @endforeach
             <div class="mt-2 flex flex-wrap gap-3 text-sm">
                 <a href="{{ route('dispatch.control-room') }}#dispatch-sos" class="font-semibold underline">Open dispatch</a>
-                <button type="button" class="underline" x-on:click="testAlarmAudio()">Play test tone</button>
+                <button type="button" class="underline" x-show="audioState !== 'Alarm audio ready'" @click="enableAudio()">Enable alarm audio</button>
             </div>
-            <p class="mt-2 text-sm" role="status" x-text="sosAudioStatus"></p>
+            <span class="mt-2 text-sm" x-text="audioState" role="status"></span>
         </aside>
     @endif
 </div>

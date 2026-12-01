@@ -154,7 +154,11 @@
                     @forelse ($notifications as $notification)
                         <article wire:key="inbox-{{ $notification->id }}" class="space-y-2 p-4">
                             <a class="font-semibold underline" href="{{ $notification->data['action_url'] ?? '#' }}">{{ $notification->data['title'] ?? 'Notification' }}</a>
-                            <p class="text-xs font-semibold uppercase">{{ $notification->data['severity'] ?? 'info' }}{{ isset($notification->data['event_type']) ? ' · '.$notification->data['event_type'] : '' }}</p>
+                            @if (($notification->data['event_type'] ?? null) === 'sos.raised' || ($notification->data['type'] ?? null) === 'sos')
+                                <p class="text-xs font-bold uppercase text-red-700 dark:text-red-300">Critical SOS</p>
+                            @else
+                                <p class="text-xs font-semibold uppercase">{{ $notification->data['severity'] ?? 'info' }}{{ isset($notification->data['event_type']) ? ' · '.$notification->data['event_type'] : '' }}</p>
+                            @endif
                             <p class="text-sm">{{ $notification->data['body'] ?? '' }}</p>
                             <p class="text-sm text-zinc-600 dark:text-zinc-400">{{ $notification->created_at->format('Y-m-d H:i T') }} · {{ $notification->read_at ? 'Read' : 'Unread' }}</p>
                             @if ($canArchive && $notification->archived_at)

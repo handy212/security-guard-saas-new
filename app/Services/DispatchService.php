@@ -403,7 +403,7 @@ class DispatchService
                 'event_type' => 'other',
                 'priority' => 'critical',
                 'caller_type' => 'guard',
-                'caller_name' => $alert->assignedGuard?->full_name ?? 'Guard',
+                'caller_name' => $alert->guardLabel(),
                 'incident_location' => $alert->site?->name,
                 'description' => $alert->message ?? 'SOS alert — immediate response required',
                 'latitude' => $alert->latitude,
@@ -479,13 +479,24 @@ class DispatchService
 
     public function raiseGuardSos(Guard $guard, array $data): SosAlert
     {
-        $tenantId = $guard->tenant_id;
+        return $this->recordSos($guard->tenant_id, $guard->id, $data);
+    }
+
+    public function raiseUnidentifiedReaderSos(int $tenantId, string $readerNumber, array $data): SosAlert
+    {
+        $data['message'] = 'SOS from patrol reader '.$readerNumber.'. Guard unidentified.';
+
+        return $this->recordSos($tenantId, null, $data, $readerNumber);
+    }
+
+    private function recordSos(int $tenantId, ?int $guardId, array $data, ?string $readerNumber = null): SosAlert
+    {
         abort_if(isset($data['site_id']) && ! Site::forTenant($tenantId)->whereKey($data['site_id'])->exists(), 422, 'The SOS site must belong to your company.');
 
-        $alert = DB::transaction(function () use ($tenantId, $data, $guard): SosAlert {
+        $alert = DB::transaction(function () use ($tenantId, $data, $guardId, $readerNumber): SosAlert {
             $alert = SosAlert::create([
                 'tenant_id' => $tenantId,
-                'guard_id' => $guard->id,
+                'guard_id' => $guardId,
                 'site_id' => $data['site_id'] ?? null,
                 'latitude' => $data['latitude'],
                 'longitude' => $data['longitude'],
@@ -495,10 +506,17 @@ class DispatchService
             ]);
 
             if (NotificationDispatcher::alarmsEnabled()) {
-                $this->notifications->publishAlarm($tenantId, 'sos.raised', (string) $alert->id, 'Guard SOS',
-                    'Review the guard location and coordinate a response.', route('dispatch.control-room', absolute: false).'#dispatch-sos', context: array_filter([
+                $title = $guardId === null ? ($alert->site_id === null ? 'Patrol reader SOS' : 'Site SOS') : 'Guard SOS';
+                $instructions = match (true) {
+                    $guardId !== null => 'Review the guard location and coordinate a response.',
+                    $alert->site_id !== null => 'Review the site and coordinate a response. The guard is unidentified.',
+                    default => 'Review the reader and any reported coordinates. The guard and site are unconfirmed.',
+                };
+                $this->notifications->publishAlarm($tenantId, 'sos.raised', (string) $alert->id, $title, $instructions,
+                    route('dispatch.control-room', absolute: false).'#dispatch-sos', context: array_filter([
                         'Site' => $alert->site?->name,
                         'Customer' => $alert->site?->clientAccount?->name,
+                        'Reader' => $readerNumber,
                         'Reference' => 'SOS-'.$alert->id,
                         'Source' => 'GuardCore Pro',
                     ]));
