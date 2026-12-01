@@ -10,6 +10,7 @@ use App\Models\ShiftAssignment;
 use App\Models\Site;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Services\GuardOverviewService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -72,6 +73,21 @@ class GuardProfileTest extends TestCase
             ->assertSee('Availability')
             ->assertSee('Qualifications')
             ->assertSee('HR');
+    }
+
+    public function test_guard_overview_counts_only_completed_shifts(): void
+    {
+        $assignment = ShiftAssignment::firstOrFail();
+        $assignment->shift->update(['starts_at' => now()->subHours(2), 'ends_at' => now()->subHour()]);
+        $assignment->update(['status' => 'no_show']);
+
+        $overview = app(GuardOverviewService::class);
+        $guard = $assignment->assignedGuard;
+        $before = $overview->stats($guard, $guard->tenant_id)['shifts_completed'];
+
+        $assignment->update(['status' => 'completed']);
+
+        $this->assertSame($before + 1, $overview->stats($guard, $guard->tenant_id)['shifts_completed']);
     }
 
     public function test_guard_profile_tabs_switch(): void

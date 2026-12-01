@@ -8,6 +8,7 @@ use App\Models\AttendanceLog;
 use App\Models\Guard;
 use App\Models\Incident;
 use App\Models\PatrolSession;
+use App\Models\Shift;
 use App\Models\ShiftAssignment;
 use App\Models\Site;
 use Illuminate\Database\Eloquent\Builder;
@@ -39,6 +40,7 @@ class GuardOverviewService
         $shiftsCompleted = ShiftAssignment::query()
             ->where('tenant_id', $tenantId)
             ->where('guard_id', $guard->id)
+            ->where('status', ShiftAssignmentStatus::COMPLETED->value)
             ->whereHas('shift', fn ($q) => $q->where('ends_at', '>=', $since)->where('ends_at', '<=', now()))
             ->count();
 
@@ -145,7 +147,8 @@ class GuardOverviewService
             ->where('tenant_id', $tenantId)
             ->where('guard_id', $guard->id)
             ->where('status', '!=', ShiftAssignmentStatus::CANCELLED->value)
-            ->whereHas('shift', fn ($q) => $q->where('starts_at', '>=', now()->subDays(14)))
+            ->whereHas('shift', fn ($q) => $q->whereBetween('starts_at', [now()->subDays(14), now()]))
+            ->orderByDesc(Shift::query()->select('starts_at')->whereColumn('shifts.id', 'shift_assignments.shift_id'))
             ->latest('id')
             ->limit(5)
             ->get();

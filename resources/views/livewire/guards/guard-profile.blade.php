@@ -9,13 +9,11 @@
     >
         <x-slot:actions>
             @if ($idCardEligibility['can_download'])
-                <x-button variant="secondary" :href="route('guards.id-card.print', $guard)" target="_blank">Print ID card</x-button>
-                <x-button variant="secondary" :href="route('guards.id-card', ['guard' => $guard, 'format' => 'pdf'])">Download PDF</x-button>
-                <x-button variant="secondary" :href="route('guards.id-card', ['guard' => $guard, 'format' => 'png'])">Download PNG</x-button>
-            @elseif ($idCardEligibility['action'])
-                <x-button variant="secondary" wire:click="setTab('overview')" title="{{ $idCardEligibility['message'] }}">Set up ID card</x-button>
+                <x-button variant="secondary" :href="route('guards.show', $guard).'#guard-id-card'">View ID card</x-button>
+            @else
+                <x-button variant="secondary" :href="route('guards.show', $guard).'#guard-verification'">Review verification</x-button>
             @endif
-            <x-button variant="secondary" :href="route('guards.index')">Back to roster</x-button>
+            <x-button variant="secondary" :href="route('guards.index')">Back</x-button>
         </x-slot:actions>
 
         <x-flash-status type="success" />
@@ -42,7 +40,7 @@
                     <div class="overview-stat-grid">
                         <x-stat-card compact label="Shifts completed" :value="$stats['shifts_completed']" icon="schedules" />
                         <x-stat-card compact label="Hours worked" :value="$stats['hours_worked']" icon="schedules" tone="info" />
-                        <x-stat-card compact label="Patrols" :value="$stats['patrols_completed']" icon="patrols" />
+                        <x-stat-card compact label="Patrols completed" :value="$stats['patrols_completed']" icon="patrols" />
                         <x-stat-card compact label="Incidents" :value="$stats['incidents_reported']" icon="incidents" :tone="$stats['incidents_reported'] > 0 ? 'warning' : 'default'" />
                         <button type="button" wire:click="setTab('sites')" class="min-w-0 text-left">
                             <x-stat-card compact label="Assigned sites" :value="$stats['sites_assigned']" icon="sites" class="h-full w-full" />
@@ -84,7 +82,13 @@
                                 </div>
                                 <div class="profile-dl-row">
                                     <dt class="profile-dl-label">Phone</dt>
-                                    <dd class="profile-dl-value font-normal">{{ $guard->phone ?: '—' }}</dd>
+                                    <dd class="profile-dl-value font-normal">
+                                        @if ($guard->phone)
+                                            <a class="page-link" href="tel:{{ $guard->phone }}">{{ $guard->phone }}</a>
+                                        @else
+                                            —
+                                        @endif
+                                    </dd>
                                 </div>
                                 <div class="profile-dl-row">
                                     <dt class="profile-dl-label">Hire date</dt>
@@ -127,7 +131,7 @@
                     </div>
 
                     <div class="guard-overview-verification flex min-w-0 flex-col gap-3">
-                        <x-section-card title="Know Your Guard" compact>
+                        <x-section-card id="guard-verification" title="Know Your Guard" compact class="scroll-mt-20">
                             <ul class="divide-y divide-zinc-100 dark:divide-zinc-800">
                                 @foreach($checklist['items'] as $item)
                                     <li class="flex items-center justify-between gap-2 py-2 text-sm first:pt-0 last:pb-0">
@@ -196,7 +200,7 @@
                             @endif
                         </x-section-card>
 
-                        <x-section-card title="ID card preview" compact>
+                        <x-section-card id="guard-id-card" title="ID card preview" compact class="scroll-mt-20">
                             @if ($idCardEligibility['can_download'])
                                 <div class="mb-3 flex justify-center">
                                     <x-segment-control field="idCardPreviewSide" :active="$idCardPreviewSide" :options="['front' => 'Front', 'back' => 'Back']" />
@@ -205,12 +209,14 @@
                                     <x-guard-id-card-preview :brand="$idCardBrand" :card="$idCardData" :side="$idCardPreviewSide" :photo-url="$photoUrl" :logo-url="$idCardBrand['logo_url']" :qr-svg="$qrSvg" />
                                 </div>
                                 <div class="mt-4 flex flex-wrap justify-center gap-2">
-                                    <x-button :href="route('guards.id-card.print', $guard)" target="_blank" class="justify-center" size="sm">Print ID card</x-button>
+                                    <x-button :href="route('guards.id-card.print', $guard)" target="_blank" rel="noopener" class="justify-center" size="sm">Print ID card</x-button>
                                     <x-button :href="route('guards.id-card', ['guard' => $guard, 'format' => 'pdf'])" variant="secondary" class="justify-center" size="sm">Download PDF</x-button>
                                     <x-button :href="route('guards.id-card', ['guard' => $guard, 'format' => 'png'])" variant="secondary" class="justify-center" size="sm">Download PNG</x-button>
                                 </div>
                             @else
-                                <x-empty-state compact :title="$idCardEligibility['message'] ?? 'ID card unavailable'" description="Complete KYG verification to enable ID cards." />
+                                <x-empty-state compact title="ID card unavailable" :description="$idCardEligibility['message']">
+                                    <x-slot:actions><x-button size="sm" variant="secondary" href="#guard-verification">Review verification</x-button></x-slot:actions>
+                                </x-empty-state>
                             @endif
                         </x-section-card>
                     </div>
